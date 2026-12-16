@@ -16,7 +16,7 @@
  */
 
 const DB_NAME = 'orbit-browser';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const STORES = {
   kv: 'kv',
@@ -24,6 +24,7 @@ export const STORES = {
   events: 'events',
   fsNodes: 'fs_nodes',
   fsRevisions: 'fs_revisions',
+  services: 'services',
 };
 
 const AUTO_INCREMENT = new Set([STORES.events, STORES.fsRevisions]);
@@ -33,6 +34,7 @@ const KEY_PATHS = {
   [STORES.events]: 'id',
   [STORES.fsNodes]: 'path',
   [STORES.fsRevisions]: 'id',
+  [STORES.services]: 'id',
 };
 
 export function browserDbAvailable() {
@@ -68,6 +70,9 @@ export function openBrowserDb() {
         if (!db.objectStoreNames.contains(STORES.fsRevisions)) {
           const store = db.createObjectStore(STORES.fsRevisions, { keyPath: 'id', autoIncrement: true });
           store.createIndex('path', 'path', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(STORES.services)) {
+          db.createObjectStore(STORES.services, { keyPath: 'id' });
         }
       };
       request.onsuccess = () => {

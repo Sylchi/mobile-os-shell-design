@@ -5,6 +5,7 @@
 export const apps = [
   { id: 'people', label: 'People', icon: 'contact-round', color: '#68c99b', subtitle: 'Messages & calls' },
   { id: 'accounts', label: 'Accounts', icon: 'cloud', color: '#73b9a2', subtitle: 'Connections & sync' },
+  { id: 'services', label: 'Services', icon: 'server', color: '#7fc8c0', subtitle: 'Workers, runs & logs' },
   { id: 'calendar', label: 'Calendar', icon: 'calendar-days', color: '#ed7078', subtitle: 'Your schedule' },
   { id: 'photos', label: 'Photos', icon: 'image', color: '#e8aa63', subtitle: 'Recent memories' },
   { id: 'music', label: 'Music', icon: 'music-2', color: '#d47bd1', subtitle: 'Now playing' },

@@ -15,6 +15,7 @@ import './camera.js';
 import '../builtin-apps.js';
 import './console.js';
 import './logs.js';
+import './services.js';
 
 export const APP_TAGS = {
   people: 'orbit-app-people',
@@ -37,4 +38,5 @@ export const APP_TAGS = {
   vault: 'orbit-app-vault',
   console: 'orbit-app-console',
   logs: 'orbit-app-logs',
+  services: 'orbit-app-services',
 };

@@ -2,6 +2,7 @@ import './lib/icons.js';
 import { registerOfflineShell } from './lib/offline.js';
 import { startReach } from './lib/reach.js';
 import { loadManifestTheme } from './theme.js';
+import { isStaticMode } from './lib/runtime.js';
 
 const host = document.getElementById('root');
 
@@ -15,6 +16,16 @@ if (host) {
     // this visit fetched so the next boot can work without the bridge.
     registerOfflineShell();
     startReach();
+
+    // The static shell owns its service manager in IndexedDB; resume desired
+    // service workers as soon as the app boots.
+    if (isStaticMode()) {
+      import('./lib/service-manager.js')
+        .then(module => module.ensureServiceManager())
+        .catch(() => {
+          // A storage or worker failure must not block the shell.
+        });
+    }
 
     // A push notification click opens `/?call=1`; give the shell a beat to
     // mount, then land on People so the queued call is visible.

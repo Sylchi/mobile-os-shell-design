@@ -1048,7 +1048,7 @@ export class AccountsApp extends OrbitElement {
                   <p class="local-note" style=${styleMap({ display: 'flex', gap: '5px', 'align-items': 'center' })}>
                     ${icon('external-link', 11)}
                     ${isStaticMode()
-                      ? 'Runs are queued as events in the browser log.'
+                      ? 'Runs execute in IndexedDB-backed browser workers. Open Services to manage workers and logs.'
                       : 'Runners keep working when this screen is closed.'}
                   </p>
                 `
