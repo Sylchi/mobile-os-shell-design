@@ -41,7 +41,6 @@ import { handleFs } from './routes/fs.mjs';
 import { handleCameraCapture } from './routes/camera.mjs';
 import { configureWeb, handleWeb } from './routes/web.mjs';
 import { handleBrowser } from './routes/browser.mjs';
-import { handleIconFile, handleIconList, handleIconSprite } from './routes/icons.mjs';
 import { handleCodeDb } from './routes/code-db.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -172,12 +171,6 @@ const requestHandler = async (req, res) => {
       // Proxied documents are untrusted third-party HTML. When the dedicated
       // origin is available, refuse to serve them from the shell origin.
       await handleWeb(req, res, url, { pages: !proxyAvailable, compute: true });
-    } else if (pathname === '/api/icons.svg') {
-      await handleIconSprite(req, res, url);
-    } else if (pathname === '/api/icons.json') {
-      await handleIconList(req, res, url);
-    } else if (pathname.startsWith('/api/icons/') && pathname.endsWith('.svg')) {
-      await handleIconFile(req, res, pathname.slice('/api/icons/'.length, -'.svg'.length));
     } else if (pathname === '/api/events/stream') {
       await handleEventStream(req, res, url);
     } else if (pathname === '/api/events') {

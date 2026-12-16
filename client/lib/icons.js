@@ -1,10 +1,10 @@
 /**
  * `<orbit-icon>` — framework-free icon element backed by a shared SVG sprite.
  *
- * The local Node deployment serves the pinned sprite from `db.icons`; the
- * static build ships the same pins as `icons.svg` next to the shell. Resolving
- * the URL from `import.meta.url` keeps it valid under a GitHub Pages project
- * subpath. Light DOM, so the global stylesheet and `currentColor` keep working.
+ * The pinned sprite is committed as `public/icons.svg` and served next to the
+ * shell in both deployments (Node and the static build). Resolving the URL
+ * from `import.meta.url` keeps it valid under a GitHub Pages project subpath.
+ * Light DOM, so the global stylesheet and `currentColor` keep working.
  *
  *   <orbit-icon name="phone"></orbit-icon>
  *   <orbit-icon name="chevron-right" size="16"></orbit-icon>

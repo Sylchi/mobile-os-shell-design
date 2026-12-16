@@ -3,9 +3,9 @@ import { html, ifDefined } from './element.js';
 /**
  * Lucide-flavoured alias -> Tabler symbol id.
  *
- * The shell grew up on Lucide names; the geometry in `db.icons` is Tabler's.
- * Keeping the alias table means call sites name the glyph they want, while the
- * sprite stays a faithful Tabler catalog (and can be extended from Mongo).
+ * The shell grew up on Lucide names; the geometry in `public/icons.svg` is
+ * Tabler's. Keeping the alias table means call sites name the glyph they want,
+ * while the sprite stays a faithful pinned slice of the Tabler catalog.
  */
 const ALIASES = {
   'book-open': 'book',
@@ -45,13 +45,13 @@ const ALIASES = {
   'arrow-up-down': 'arrows-up-down',
 };
 
-/** Resolve a name to the symbol id stored in `db.icons`. */
+/** Resolve a name to the symbol id in `public/icons.svg`. */
 export function iconId(name) {
   return ALIASES[name] ?? name;
 }
 
 /**
- * Renders `<orbit-icon>`, the light-DOM element backed by `db.icons`.
+ * Renders `<orbit-icon>`, the light-DOM element backed by `public/icons.svg`.
  */
 export function icon(name, size = 24, { label, className } = {}) {
   return html`<orbit-icon

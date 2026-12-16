@@ -18,8 +18,9 @@ ingestion and explicit network actions.
 There are two deployments:
 
 **Static shell (primary).** `npm run build:static` copies `public/` and
-`client/` verbatim, marks the page `<meta name="orbit-mode" content="static">`,
-generates `icons.svg`, and optionally injects `<meta name="orbit-relay-url">`,
+`client/` verbatim (including the committed `public/icons.svg` icon sprite),
+marks the page `<meta name="orbit-mode" content="static">`, and optionally
+injects `<meta name="orbit-relay-url">`,
 `<meta name="orbit-cdp-url">` and `<meta name="orbit-host-url">`.
 An optional `orbit-host-url` loopback bridge receives `/api/system/*` and
 `/api/network/*` requests from `client/lib/api-client.js`; `scripts/pi-host-bridge.mjs`
@@ -267,9 +268,13 @@ in-process browser bus (`browser-events.js` + optional `BroadcastChannel`);
   same-origin-allowed iframe (`proxy: false`) and uses direct CDP autofill when
   `ORBIT_CDP_URL` is configured; cross-site `X-Frame-Options` policies still
   apply.
-- Icons are a sprite generated at static-build time (`icons.svg`) from the
-  vendored Tabler catalog and pinned list (`ingest/icons/*`). In Node mode they
-  are served from `db.icons` (`/api/icons.svg`); seed with `npm run icons:import`.
+- Icons are a single committed SVG sprite at `public/icons.svg`, built from the
+  vendored Tabler catalog and pinned list (`ingest/icons/*`) with
+  `npm run icons:build`. Both the Node bridge (`public/`) and the static build
+  serve the same file; the service worker caches it for offline boots.
+- The Console app (`client/apps/console.js`) evaluates JavaScript directly in
+  the shell's window context via `client/lib/console-eval.js`, capturing
+  `console` output, return values and errors with top-level `await` support.
 - Personal data, world data, caches, and UI state live in browser IndexedDB in
   static mode and in local Mongo in Node mode, so the shell remains useful when
   the internet drops.

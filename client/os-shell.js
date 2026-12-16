@@ -294,7 +294,14 @@ export class OsShell extends OrbitElement {
       this.requestUpdate();
       return;
     }
-    if (event.key === 'Escape' || (event.key === 'Backspace' && !(event.target instanceof HTMLInputElement))) {
+    if (
+      event.key === 'Escape' ||
+      (event.key === 'Backspace' &&
+        !(event.target instanceof HTMLInputElement) &&
+        !(event.target instanceof HTMLTextAreaElement) &&
+        !(event.target instanceof HTMLSelectElement) &&
+        !event.target?.isContentEditable)
+    ) {
       event.preventDefault();
       this.back();
       return;

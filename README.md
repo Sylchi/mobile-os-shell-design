@@ -25,12 +25,13 @@ npm run build:static            # writes dist/
 # or: STATIC_OUT_DIR=site npm run build:static
 ```
 
-The script copies `public/` and `client/` verbatim, injects
-`<meta name="orbit-mode" content="static">` into the entry HTML, generates the
-root `icons.svg` sprite from the vendored Tabler catalog and pinned list, and
+The script copies `public/` and `client/` verbatim (including the committed
+`public/icons.svg` sprite), injects
+`<meta name="orbit-mode" content="static">` into the entry HTML, and
 writes `.nojekyll` so the output can be served as-is (including from GitHub
 Pages project subpaths). It refuses to overwrite the repository root,
-`public/`, or `client/`.
+`public/`, or `client/`. The icon sprite is rebuilt from the vendored Tabler
+catalog and pinned list with `npm run icons:build`.
 
 Optional relay, CDP and host bridge configuration:
 
@@ -112,7 +113,6 @@ Requirements:
 
 ```bash
 npm install
-npm run icons:import   # seed db.icons from the vendored Tabler catalog
 npm start              # or: node server/server.mjs
 ```
 
