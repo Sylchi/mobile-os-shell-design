@@ -1,5 +1,5 @@
-#!/usr/bin/env msr
-import * as std from 'qjs:std';
+#!/usr/bin/env node
+import { std } from '../lib/quickjs.manifest.js';
 /**
  * Read back what git-mongo.mjs stored, by walking the object graph.
  *

@@ -1,5 +1,6 @@
 import { html, nothing } from '../lib/element.js';
 import { icon } from '../lib/icon.js';
+import { isStaticMode } from '../lib/runtime.js';
 
 /** Presentational fragments shared by every app. No state, no lifecycle. */
 
@@ -52,7 +53,7 @@ export function renderLoading() {
     <div class="empty-state">
       ${icon('loader-2', 24, { className: 'animate-spin' })}
       <b>Reading local data</b>
-      <small>MongoDB · this device</small>
+      <small>${isStaticMode() ? 'Browser storage · this device' : 'MongoDB · this device'}</small>
     </div>
   `;
 }

@@ -5,9 +5,7 @@ import * as web from '../lib/web-lambdas.js';
 
 const TEST_DB = `os_shell_test_web_${process.pid}_${Date.now()}`;
 const MONGO_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/?replicaSet=rs0';
-// Only the stored-lambda test below touches Mongo, and only under the msr
-// runtime (Node cannot import the qjs-backed filesystem layer).
-const IS_MSR = Boolean(process.versions.qnode);
+// Only the stored-lambda test below touches Mongo.
 
 async function dropTestDb() {
   const client = new MongoClient(MONGO_URI, { serverSelectionTimeoutMS: 3000 });
@@ -105,7 +103,7 @@ test('rewriting is one pass that keeps shell framing policy in charge', async ()
   assert.equal((html.match(/name="viewport"/g) ?? []).length, 1);
 });
 
-test('the passes survive serialization into stored lambdas and compose by path', { skip: !IS_MSR }, async () => {
+test('the passes survive serialization into stored lambdas and compose by path', async () => {
   process.env.MONGODB_DB = TEST_DB;
   await dropTestDb();
   const mongo = await import('../lib/mongo.server.js');

@@ -17,11 +17,11 @@
  * range rewrites the same documents and advances nothing twice.
  *
  * Usage:
- *   bin/msr ingest/wiki-index.js                      # index until caught up
- *   bin/msr ingest/wiki-index.js --limit=5000         # bounded run
- *   bin/msr ingest/wiki-index.js --sample=20000       # vocabulary scan size
- *   bin/msr ingest/wiki-index.js --dry-run            # measure, write nothing
- *   bin/msr ingest/wiki-index.js --idle               # keep watching for rows
+ *   node ingest/wiki-index.js                      # index until caught up
+ *   node ingest/wiki-index.js --limit=5000         # bounded run
+ *   node ingest/wiki-index.js --sample=20000       # vocabulary scan size
+ *   node ingest/wiki-index.js --dry-run            # measure, write nothing
+ *   node ingest/wiki-index.js --idle               # keep watching for rows
  *
  * Env: WIKI_BATCH (rows per read), WIKI_SAMPLE (vocabulary scan), WIKI_LIMIT,
  * WIKI_IDLE_MS, WIKI_DRY_RUN.

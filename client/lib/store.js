@@ -11,6 +11,10 @@ import {
   readCachedState,
   settleOutbox,
 } from './local-db.js';
+import { isStaticMode } from './runtime.js';
+
+const unreachableMessage = () =>
+  isStaticMode() ? 'Browser storage is unreachable; writes stay queued.' : 'MongoDB is unreachable; writes stay queued.';
 
 /**
  * A nanostores atom backed by MongoDB and a local IndexedDB mirror.
@@ -160,7 +164,7 @@ export function flushStateWrites() {
     if (failure) {
       setMirror({
         status: 'offline',
-        error: failure?.message || 'MongoDB is unreachable; writes stay queued.',
+        error: failure?.message || unreachableMessage(),
       });
       return;
     }
@@ -231,7 +235,12 @@ export function mongoAtom(key, initial) {
               dirty = false;
               setMirror({ status: 'synced', lastSyncAt: saved?.updatedAt ?? new Date().toISOString(), error: '' });
             })
-            .catch(error => setMirror({ status: 'offline', error: error?.message ?? 'MongoDB is unreachable.' }));
+            .catch(error =>
+              setMirror({
+                status: 'offline',
+                error: error?.message ?? (isStaticMode() ? 'Browser storage is unreachable.' : 'MongoDB is unreachable.'),
+              }),
+            );
         });
     } else {
       putOsState(key, value)
@@ -239,7 +248,12 @@ export function mongoAtom(key, initial) {
           dirty = false;
           setMirror({ status: 'synced', lastSyncAt: saved?.updatedAt ?? new Date().toISOString(), error: '' });
         })
-        .catch(error => setMirror({ status: 'offline', error: error?.message ?? 'MongoDB is unreachable.' }));
+        .catch(error =>
+          setMirror({
+            status: 'offline',
+            error: error?.message ?? (isStaticMode() ? 'Browser storage is unreachable.' : 'MongoDB is unreachable.'),
+          }),
+        );
     }
 
     if (timer !== null) clearTimeout(timer);

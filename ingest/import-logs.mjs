@@ -1,4 +1,4 @@
-#!/usr/bin/env msr
+#!/usr/bin/env node
 /**
  * Import historical log files into the unified append-only event log.
  * Usage: node import-logs.mjs [--delete] <file>...

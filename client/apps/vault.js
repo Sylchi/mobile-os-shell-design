@@ -4,6 +4,7 @@ import { getVaultPage, revealSecret } from '../lib/data-client.js';
 import { renderEmpty, renderHeader, renderLoading } from './shared.js';
 import { DataView, renderDataStatus, renderToolbar } from './data-view.js';
 import { infiniteScroll } from './paged.js';
+import { isStaticMode } from '../lib/runtime.js';
 
 const SORTS = [
   { value: 'recent', label: 'Recently updated' },
@@ -85,7 +86,7 @@ export class VaultApp extends OrbitElement {
         ${renderHeader({
           title: revealed?.domain ?? 'Vault',
           subtitle: revealed
-            ? `${revealed?.type ?? ''} · revealed from MongoDB`
+            ? `${revealed?.type ?? ''} · revealed from ${isStaticMode() ? 'browser storage' : 'MongoDB'}`
             : `${this.data.total.toLocaleString()} secrets · values stay hidden`,
           onBack: revealed
             ? () => {
@@ -109,7 +110,11 @@ export class VaultApp extends OrbitElement {
                   <button class="accent-button" @click=${() => this.copy()}>
                     ${this.copied ? icon('check', 16) : icon('copy', 16)} ${this.copied ? 'Copied' : 'Copy value'}
                   </button>
-                  <p class="local-note">This value was read from the local Mongo database and is not cached by the UI.</p>
+                  <p class="local-note">
+                    ${isStaticMode()
+                      ? 'This value was read from local browser storage and is not cached by the UI.'
+                      : 'This value was read from the local Mongo database and is not cached by the UI.'}
+                  </p>
                 </div>
               </div>
             `

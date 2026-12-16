@@ -16,6 +16,7 @@ import {
   verifyGoogleConnect,
 } from '../lib/data-client.js';
 import { renderHeader, renderLoading } from './shared.js';
+import { isStaticMode } from '../lib/runtime.js';
 
 const statusMeta = {
   ok: { label: 'Synced', color: '#73b9a2' },
@@ -503,6 +504,8 @@ export class AccountsApp extends OrbitElement {
   renderGitHubPanel(provider) {
     const signIn = provider.signIn ?? {};
     const panel = this.githubPanel;
+    const autoCreate = Boolean(signIn.available) && !isStaticMode();
+    const canDeviceSignIn = autoCreate || Boolean(signIn.appReady);
     const wrapper = {
       width: '100%',
       display: 'flex',
@@ -626,7 +629,7 @@ export class AccountsApp extends OrbitElement {
           <button
             class="selection-pill"
             @click=${() => {
-              if (signIn.available) {
+              if (canDeviceSignIn) {
                 this.signInGithub();
               } else {
                 this.githubPanel = 'setup';
@@ -636,9 +639,11 @@ export class AccountsApp extends OrbitElement {
             ?disabled=${Boolean(this.busy)}
           >${this.busy === 'github-sign-in'
             ? 'Opening…'
-            : signIn.available
+            : autoCreate
               ? 'Create GitHub credential'
-              : 'Set up sign-in'}</button>
+              : signIn.appReady
+                ? 'Sign in with GitHub'
+                : 'Set up sign-in'}</button>
           <button
             class="selection-pill"
             @click=${() => {
@@ -650,9 +655,13 @@ export class AccountsApp extends OrbitElement {
           <button class="selection-pill" @click=${() => this.closeGithubPanel()}>Cancel</button>
         </div>
         <small style=${styleMap(githubHintStyle)}>
-          ${signIn.available
+          ${autoCreate
             ? 'Creates an OAuth app owned by your GitHub account, then authorizes a non-expiring token for this device. Sign in to github.com in Browser first.'
-            : 'A personal access token works without any GitHub app setup: create one, then paste it here.'}
+            : signIn.appReady
+              ? 'Authorizes a non-expiring token for this device using the saved GitHub OAuth app client id.'
+              : isStaticMode()
+                ? "Sign-in uses GitHub's device flow, which needs a one-time OAuth app client id. A personal access token works without any app setup."
+                : 'A personal access token works without any GitHub app setup: create one, then paste it here.'}
         </small>
       </div>
     `;
@@ -1034,10 +1043,13 @@ export class AccountsApp extends OrbitElement {
                     })}
                   >
                     ${icon('shield-check', 13)}
-                    Credentials stay in the local vault. The browser never talks to MongoDB.
+                    Credentials stay in ${isStaticMode() ? 'IndexedDB' : 'the local MongoDB vault'}.${isStaticMode() ? '' : ' The browser never talks to MongoDB.'}
                   </div>
                   <p class="local-note" style=${styleMap({ display: 'flex', gap: '5px', 'align-items': 'center' })}>
-                    ${icon('external-link', 11)} Runners keep working when this screen is closed.
+                    ${icon('external-link', 11)}
+                    ${isStaticMode()
+                      ? 'Runs are queued as events in the browser log.'
+                      : 'Runners keep working when this screen is closed.'}
                   </p>
                 `
               : html`<p class="local-note">The ingestion service is unavailable.</p>`}

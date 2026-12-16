@@ -1,6 +1,9 @@
 # dependencies
 /node_modules
 
+# static build output
+/dist/
+
 # large local ingestion artifacts
 /ingest/exports/
 /ingest/*.log

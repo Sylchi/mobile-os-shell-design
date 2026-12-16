@@ -1,7 +1,7 @@
-#!/usr/bin/env msr
+#!/usr/bin/env node
 /**
  * Run a command and append its stdout/stderr to the unified event log.
- * Usage: ./bin/msr ingest/logpipe.mjs <source> -- <cmd> [args...]
+ * Usage: node ingest/logpipe.mjs <source> -- <cmd> [args...]
  *
  * stdout goes to `source`, stderr to `source.err` with level=error. Lines are
  * buffered briefly by log.mjs. Exit status is propagated.
@@ -12,7 +12,7 @@ import { log, flush } from './log.mjs';
 const argv = process.argv.slice(2);
 const sep = argv.indexOf('--');
 if (sep < 1) {
-  console.error('usage: ./bin/msr ingest/logpipe.mjs <source> -- <cmd> [args...]');
+  console.error('usage: node ingest/logpipe.mjs <source> -- <cmd> [args...]');
   process.exit(2);
 }
 const source = argv[0];

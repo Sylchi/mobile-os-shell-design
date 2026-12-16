@@ -5,6 +5,7 @@ import { flushStateWrites, forgetLocalMirror, localMirror } from '../lib/store.j
 import { localMirrorStats } from '../lib/local-db.js';
 import { clearPageCache } from '../lib/read-cache.js';
 import { shellCacheStats } from '../lib/offline.js';
+import { isStaticMode } from '../lib/runtime.js';
 
 const timeLabel = value => {
   if (!value) return 'never';
@@ -25,9 +26,10 @@ const statusLabel = status =>
 /**
  * Settings → Storage → Local mirror.
  *
- * Mongo remains the source of truth; this panel shows the browser copy and
- * lets the user force the outbox or drop the local data. It reads only the
- * small `localMirror` atom, not MongoDB, so it works while the bridge is down.
+ * In Node mode Mongo remains the source of truth and this panel shows the
+ * browser copy/outbox; in static mode IndexedDB is the source of truth and the
+ * panel shows the local browser copy. It reads only the small `localMirror`
+ * atom, so it works while the bridge is down.
  */
 export class LocalMirrorPanel extends OrbitElement {
   stats = null;
@@ -57,7 +59,12 @@ export class LocalMirrorPanel extends OrbitElement {
     this.requestUpdate();
     try {
       await flushStateWrites();
-      this.notice = localMirror.get().pending === 0 ? 'Queued writes reached MongoDB.' : '';
+      this.notice =
+        localMirror.get().pending === 0
+          ? isStaticMode()
+            ? 'Queued writes reached browser storage.'
+            : 'Queued writes reached MongoDB.'
+          : '';
     } finally {
       this.busy = '';
       await this.loadStats();
@@ -69,13 +76,22 @@ export class LocalMirrorPanel extends OrbitElement {
     if (this.busy) return;
     const state = localMirror.get();
     if (state.pending > 0) return;
-    if (!window.confirm('Delete the local IndexedDB copy? MongoDB is not affected.')) return;
+    if (
+      !window.confirm(
+        isStaticMode()
+          ? 'Delete the local mirror cache? The browser database is not affected.'
+          : 'Delete the local IndexedDB copy? MongoDB is not affected.',
+      )
+    )
+      return;
     this.busy = 'forget';
     this.notice = '';
     this.requestUpdate();
     try {
       await forgetLocalMirror();
-      this.notice = 'Local copy removed. The next read rebuilds it from MongoDB.';
+      this.notice = isStaticMode()
+        ? 'Local mirror cache removed. The next read reloads from the browser database.'
+        : 'Local copy removed. The next read rebuilds it from MongoDB.';
     } finally {
       this.busy = '';
       await this.loadStats();
@@ -85,7 +101,12 @@ export class LocalMirrorPanel extends OrbitElement {
 
   async clearPages() {
     if (this.busy) return;
-    if (!window.confirm('Delete cached pages? MongoDB is not affected.')) return;
+    if (
+      !window.confirm(
+        isStaticMode() ? 'Delete cached pages?' : 'Delete cached pages? MongoDB is not affected.',
+      )
+    )
+      return;
     this.busy = 'pages';
     this.notice = '';
     this.requestUpdate();
@@ -129,7 +150,13 @@ export class LocalMirrorPanel extends OrbitElement {
           <div class="security-row">
             <span>
               Queued writes
-              <small>${pending === 1 ? '1 change waits for MongoDB' : `${pending} changes wait for MongoDB`}</small>
+              <small>${isStaticMode()
+                ? pending === 1
+                  ? '1 change waits to flush'
+                  : `${pending} changes wait to flush`
+                : pending === 1
+                  ? '1 change waits for MongoDB'
+                  : `${pending} changes wait for MongoDB`}</small>
             </span>
             <span class="security-badge ${pending > 0 ? 'off' : ''}">${pending}</span>
           </div>
@@ -161,8 +188,10 @@ export class LocalMirrorPanel extends OrbitElement {
           </div>
         </div>
         <p class="security-note">
-          MongoDB is authoritative. Values paint from IndexedDB, refresh from Mongo, and edits are
-          queued locally until the bridge accepts them. Secrets and photos are not mirrored.
+          ${isStaticMode()
+            ? 'Browser storage is authoritative. Values are read from and written to IndexedDB in this device.'
+            : 'MongoDB is authoritative. Values paint from IndexedDB, refresh from Mongo, and edits are queued locally until the bridge accepts them.'}
+          Secrets and photos are not mirrored.
         </p>
       </div>
     `;

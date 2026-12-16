@@ -51,16 +51,16 @@ Enumerate all public repositories from GitHub:
 
 ```bash
 # Start from the beginning
-../bin/msr index.js discover
+node index.js discover
 
 # Resume from last saved position
-../bin/msr index.js discover
+node index.js discover
 
 # Start from specific repo ID
-../bin/msr index.js discover --since=1000000
+node index.js discover --since=1000000
 
 # Limit to N repos (for testing)
-../bin/msr index.js discover --limit=10000
+node index.js discover --limit=10000
 ```
 
 ### 2. Seed the most popular repositories
@@ -70,10 +70,10 @@ today's famous repos. Seeding walks the global star ranking top-down instead:
 
 ```bash
 # Seed repos with >= 1000 stars (default), resumable — re-run until complete
-../bin/msr index.js seed
+node index.js seed
 
 # Only the top tier
-../bin/msr index.js seed --min-stars=50000 --limit=5000
+node index.js seed --min-stars=50000 --limit=5000
 ```
 
 ### 3. Enrich metadata for discovered repos
@@ -83,7 +83,7 @@ branch). This fills those in with batched GraphQL, which has its own 5,000
 points/hour budget and therefore does not compete with content fetching:
 
 ```bash
-../bin/msr index.js backfill --limit=5000
+node index.js backfill --limit=5000
 ```
 
 ### 4. Search for specific repositories
@@ -91,8 +91,8 @@ points/hour budget and therefore does not compete with content fetching:
 Use GitHub search API to find repos matching criteria:
 
 ```bash
-../bin/msr index.js search "language:rust stars:>1000" --limit=500
-../bin/msr index.js search "topic:machine-learning" --limit=1000
+node index.js search "language:rust stars:>1000" --limit=500
+node index.js search "topic:machine-learning" --limit=1000
 ```
 
 ### 5. Index file trees
@@ -100,7 +100,7 @@ Use GitHub search API to find repos matching criteria:
 Fetch file tree structure (paths, SHAs, modes) for discovered repos:
 
 ```bash
-../bin/msr index.js index --limit=1000
+node index.js index --limit=1000
 ```
 
 ### 6. Fetch file contents
@@ -109,7 +109,7 @@ Download actual file contents with smart filtering. Without `--limit` the fetch
 runner always takes the most-starred pending repos first:
 
 ```bash
-../bin/msr index.js fetch --limit=500
+node index.js fetch --limit=500
 ```
 
 Skips:
@@ -122,13 +122,13 @@ Skips:
 Execute discover → index → fetch in sequence:
 
 ```bash
-../bin/msr index.js run --limit=100
+node index.js run --limit=100
 ```
 
 ### 8. View statistics
 
 ```bash
-../bin/msr index.js stats
+node index.js stats
 ```
 
 Output:
@@ -259,11 +259,11 @@ editing. The Files app shows “index only” until the blob exists.
 
 ## Tips
 
-- Check progress: `../bin/msr index.js stats`
-- Run one worker manually: `GITHUB_MODE=fetch ../bin/msr github-runner.js`
-- Seed more deeply: `SEED_MIN_STARS=500 ../bin/msr index.js seed`
-- Reset sync state: `../bin/msr index.js reset` (keeps data, resets position)
-- Inspect failures: `../bin/msr index.js failures`
+- Check progress: `node index.js stats`
+- Run one worker manually: `GITHUB_MODE=fetch node github-runner.js`
+- Seed more deeply: `SEED_MIN_STARS=500 node index.js seed`
+- Reset sync state: `node index.js reset` (keeps data, resets position)
+- Inspect failures: `node index.js failures`
 
 ## License
 

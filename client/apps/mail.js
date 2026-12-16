@@ -5,6 +5,7 @@ import { fullDate, initials, shortTime } from '../lib/format.js';
 import { renderEmpty, renderHeader, renderLoading } from './shared.js';
 import { DataView, renderDataStatus, renderToolbar } from './data-view.js';
 import { infiniteScroll } from './paged.js';
+import { isStaticMode } from '../lib/runtime.js';
 
 const SORTS = [
   { value: 'recent', label: 'Most recent' },
@@ -212,7 +213,7 @@ export class MailApp extends OrbitElement {
                           </button>
                         `,
                       )
-                    : renderEmpty({ title: 'No email', text: 'Gmail messages indexed in MongoDB will appear here.' })}
+                    : renderEmpty({ title: 'No email', text: `Gmail messages indexed in ${isStaticMode() ? 'the browser database' : 'MongoDB'} will appear here.` })}
                 ${renderDataStatus(this.data, 'senders')}
               </div>
             `}

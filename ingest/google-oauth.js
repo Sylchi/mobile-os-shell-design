@@ -125,14 +125,14 @@ export class GoogleAuth {
     if (this.mode === "oauth2") {
       if (!this.tokens) await this.reloadTokens();
       let tokens = this.tokens;
-      if (!tokens) throw new Error("No refresh token. Run: ../bin/msr index.js google-auth");
+      if (!tokens) throw new Error("No refresh token. Run: node index.js google-auth");
 
       const expiresAt = (tokens.expiry_date || 0) - 60 * 1000;
       if (tokens.access_token && Date.now() < expiresAt) {
         return tokens.access_token;
       }
       if (!tokens.refresh_token) {
-        throw new Error("No refresh token. Run: ../bin/msr index.js google-auth");
+        throw new Error("No refresh token. Run: node index.js google-auth");
       }
 
       let data;
@@ -298,7 +298,7 @@ export class GoogleAuth {
     console.log("========================================");
     console.log("\nVisit this URL to authorize access:");
     console.log(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
-    console.log("\nThen run: ../bin/msr index.js google-auth <code>");
+    console.log("\nThen run: node index.js google-auth <code>");
     console.log("========================================\n");
   }
 

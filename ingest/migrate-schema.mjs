@@ -1,5 +1,5 @@
-#!/usr/bin/env msr
-import * as std from 'qjs:std';
+#!/usr/bin/env node
+import { std } from '../lib/quickjs.manifest.js';
 /**
  * Rewrite the existing personal-data collections into the canonical schema.
  *

@@ -1,4 +1,4 @@
-#!/usr/bin/env msr
+#!/usr/bin/env node
 /**
  * Mirror systemd-journald into the unified append-only event log as
  * `log.appended` events with source = unit or syslog identifier.

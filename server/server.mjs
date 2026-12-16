@@ -47,8 +47,8 @@ import { handleCodeDb } from './routes/code-db.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function createHttpServer(handler, tlsOptions) {
-  // msr owns HTTP transport natively. The JS handler and WebSocket codec stay
-  // unchanged; no socat process, socket activator or external binary is needed.
+  // Node owns HTTP transport. The JS handler and WebSocket codec stay in the
+  // same process; no socat process, socket activator or external binary is needed.
   const server = tlsOptions ? https.createServer(tlsOptions, handler) : http.createServer(handler);
   server.requestTimeout = 0;
   server.headersTimeout = 60_000;

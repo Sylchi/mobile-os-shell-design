@@ -290,7 +290,7 @@ export class PhotosIngestor {
       "Google Photos: full-library sync is not available (Google removed the photoslibrary.readonly scope on 2025-03-31)"
     );
     console.log(
-      "  Use: ../bin/msr index.js google-photos [--download=<dir>] to import a selection via the Photos Picker"
+      "  Use: node index.js google-photos [--download=<dir>] to import a selection via the Photos Picker"
     );
     return 0;
   }

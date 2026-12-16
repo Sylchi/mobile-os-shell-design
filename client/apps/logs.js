@@ -3,6 +3,7 @@ import { icon } from '../lib/icon.js';
 import { renderHeader, renderLoading, renderEmpty } from './shared.js';
 import { apiGet, apiPost } from '../lib/api-client.js';
 import { connectBus } from '../lib/bus-client.js';
+import { isStaticMode } from '../lib/runtime.js';
 
 const LEVELS = ['all', 'info', 'warn', 'error'];
 
@@ -112,7 +113,7 @@ export class LogsApp extends OrbitElement {
 
   renderEvents() {
     return html`<div class="app-scroll" style="padding:0 16px 24px">
-      ${!this.events.length ? renderEmpty({ title: 'No events yet', text: 'Bus events are append-only records stored in MongoDB.' }) :
+      ${!this.events.length ? renderEmpty({ title: 'No events yet', text: `Bus events are append-only records stored in ${isStaticMode() ? 'IndexedDB' : 'MongoDB'}.` }) :
         this.events.slice().reverse().map(ev => html`
           <div style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06)">
             <div style="display:flex;justify-content:space-between;gap:10px;align-items:center">
@@ -148,7 +149,7 @@ export class LogsApp extends OrbitElement {
   render() {
     return html`
       <div class="app-page">
-        ${renderHeader({ title: 'System', subtitle: 'Logs, events & state (Mongo)', onBack: () => this.onBack?.() })}
+        ${renderHeader({ title: 'System', subtitle: `Logs, events & state (${isStaticMode() ? 'browser' : 'Mongo'})`, onBack: () => this.onBack?.() })}
         <div class="app-tabs">
           ${[['logs','Logs'],['events','Events'],['config','State']].map(([id,label]) => html`
             <button class=${this.tab===id?'active':''} @click=${()=>{this.tab=id; this.requestUpdate();}}>${label}</button>`)}

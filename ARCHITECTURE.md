@@ -1,20 +1,85 @@
 # Architecture
 
-The shell is a local-first personal OS: one MongoDB database (`db`), one
-append-only event log (`db.events`), REST + SSE JSON over HTTP, and an in-house
-browser/framing proxy. Everything the UI shows comes from local data; external
-services are only used by background ingestion workers.
+The shell is a local-first personal OS delivered primarily as static browser
+code. The page owns its data and logic: IndexedDB is the durable store, a
+browser-local router answers the same `/api/*` paths as the old server, a
+service worker keeps the shell offline, and lambdas/files/events all run in
+the page. Direct CDP WebSockets and an optional WebSocket bootstrap relay cover
+external browser and network paths.
+
+An optional Node + MongoDB bridge remains for the host-backed deployment and
+for capabilities a page cannot provide itself (host radios, backlight, volume,
+battery, Mongo-backed ingestion workers, the framing proxy). Everything the UI
+shows still comes from local data; external services are only used by
+ingestion and explicit network actions.
 
 ## Runtime and process ownership
 
-- **systemd / kiosk launcher** starts the host services: `mongod` and the
-  single Orbit Node process.
-- **Node.js** runs the server, the framing proxy, the test suite and on-demand
-  ingestions. `bin/msr` (qnode/QuickJS) remains only as a legacy launcher.
-- There is no Nomad, no container runtime, and no second supervisor.
-- The server is runnable directly: `npm start` (or
-  `node server/server.mjs`). It listens on `127.0.0.1:3000` (API/UI shell) and
-  `127.0.0.1:3001` (web framing proxy).
+There are two deployments:
+
+**Static shell (primary).** `npm run build:static` copies `public/` and
+`client/` verbatim, marks the page `<meta name="orbit-mode" content="static">`,
+generates `icons.svg`, and optionally injects `<meta name="orbit-relay-url">`,
+`<meta name="orbit-cdp-url">` and `<meta name="orbit-host-url">`.
+An optional `orbit-host-url` loopback bridge receives `/api/system/*` and
+`/api/network/*` requests from `client/lib/api-client.js`; `scripts/pi-host-bridge.mjs`
+reuses the Node radio/system route handlers over TLS and proxies CDP at the
+same origin for HTTPS-hosted deployments.
+The result is plain static files (servable from any web root or GitHub Pages
+subpath). There is no server process and no bundler. In this mode
+`client/lib/api-client.js` routes every `/api/*` call to
+`client/lib/static-api.js`, which reads/writes IndexedDB via
+`client/lib/browser-db.js`:
+
+- `browser-db.js`: IndexedDB `orbit-browser` (stores `kv`, `documents`,
+  `events`, `fs_nodes`, `fs_revisions`), in-memory fallback, per-resource
+  mutation locks.
+- `browser-events.js`: append-only events, logs and fire-and-forget commands,
+  with optional cross-tab `BroadcastChannel` fan-out. `bus-client.js` exposes it
+  as the bus when static mode is active (no SSE).
+- `browser-fs.js` / `browser-functions.js`: `/work` + `/fn` filesystem with
+  revisions, trusted in-page lambda evaluation (`client/lib/lambda-eval.js`),
+  recorded runs/tests in documents, and `invokeHttpFunction` for `/api/fn/*`
+  and `system-client.js`.
+- `browser-lambdas.js`: seeds built-in `web-*` and `wiki-*` lambdas into `/fn`
+  using the same sources as Node (`client/lib/web-lambdas.js`,
+  `client/lib/wiki-lambdas.js`); untouched seeds upgrade via `seededHash` and
+  user edits win.
+- `browser-web.js`, `browser-ingest.js`, `browser-camera.js`, `browser-tests.js`:
+  saved logins and cookie metadata, ingestion state/catalog + direct GitHub
+  token/device-flow operations, self-contained camera photos, and repository
+  test-run history.
+- `public/sw.js` + `client/lib/offline.js`: shell/media/push service worker,
+  scope-relative so it works under a project subpath.
+
+The pure Node/static shared implementations live under `client/lib/`
+(`lambda-eval.js`, `test-eval.js`, `ingest-registry.js`, `wiki-terms.js`,
+`web-lambdas.js`, `wiki-lambdas.js`); the corresponding files under `lib/` and
+`ingest/` are thin Node re-export/seed shims.
+
+**Node + MongoDB bridge (optional).** systemd (or the kiosk launcher) starts
+`mongod` and the single Orbit Node process. Node runs the legacy Mongo/SSE API,
+the framing proxy, optional host bridges, tests, and on-demand ingestions. It
+is runnable directly with `npm start` (or `node server/server.mjs`) on
+`127.0.0.1:3000` (API/UI shell) and `127.0.0.1:3001` (web framing proxy).
+There is no Nomad, no container runtime, and no second supervisor.
+
+**Transports available to page code.** `client/lib/cdp.js` talks Chrome DevTools
+Protocol directly (HTTP `/json/version` + `/json/list` discovery, JSON
+WebSocket commands, `evaluate`). `client/lib/relay.js` talks the `ws-bridge`
+protocol (`{cmd:"ping"}`/`{event:"pong"}`, `{host,port}`/`{event:"open"}` then
+raw tunnel bytes) and provides `openRelayTunnel`, `relayHttp` and `relayPing`.
+`client/lib/transport.js` is the page-facing wrapper: it runs CDP and relay
+calls in the module worker `client/workers/transport-worker.js` so sockets stay
+off the UI thread, and falls back to the same functions in-page when `Worker`
+is unavailable. The Browser app uses `transportConfig()` / `cdpTargets()` /
+`evaluateCdp()` in direct mode to autofill a matching CDP page target.
+The built-in relay default is `ws://172.245.67.49:9002` (Tor SOCKS bridge) and
+the default direct CDP endpoint is `http://127.0.0.1:9222` (override with
+`ORBIT_CDP_URL` at build time). An HTTPS-hosted shell cannot open `ws://` or
+`http://`; build with `ORBIT_RELAY_URL=wss://…` and `ORBIT_CDP_URL=https://…`
+at TLS-terminated endpoints (the clients report `INSECURE_RELAY` /
+`INSECURE_CDP` otherwise).
 
 ### Host bridge (the only host-specific API surface)
 
@@ -36,16 +101,37 @@ keyboard layout switching (`/api/input/keyboard`), hardware inventory
 (`/api/system/hardware`), fprintd/orbitd fingerprint unlock
 (`/api/auth/fingerprint/*`), and the Nomad job specs under `deploy/`.
 
-Workers (`ingest/google-runner.js`, `ingest/github-runner.js`,
-`ingest/journal-forward.mjs`, `ingest/wiki-index.js`) are plain Node scripts run
-on demand from the Accounts UI or a shell. The intended next step is to run
-ingestion in browser workers (postMessage + CDP) with config/code in IndexedDB
-and move the filesystem layer there too.
+In the static shell these host routes return explicit `503 STATIC` errors
+rather than pretending to control hardware; passkeys and the Google OAuth
+callback do the same. GitHub tokens, device-flow sign-in (with a saved OAuth
+app client id) and ingestion state work directly in the browser; Node mode can
+also create its GitHub OAuth app from the Browser session.
+
+Node ingest workers (`ingest/google-runner.js`, `ingest/github-runner.js`,
+`ingest/journal-forward.mjs`, `ingest/wiki-index.js`) are plain scripts run
+on demand from the Accounts UI or a shell when the Node bridge is present. In
+static mode `runIngestion` queues a `command.requested` event in IndexedDB for a
+browser worker instead of spawning a host process.
+
+In the browser, `public/sw.js` is the offline shell/cache + Web Push service
+worker, while `client/workers/transport-worker.js` is a dedicated module worker
+hosting direct CDP and relay sockets. Service workers do not expose WebSocket in
+all browsers, so long-lived protocol connections use the dedicated worker;
+queued IndexedDB commands remain available for any future browser worker to
+consume.
 
 ## Database
 
-`lib/mongo.server.js` is the only database boundary. It uses the official
-`mongodb` driver and exposes one database (`MONGODB_DB`, default `db`),
+In the static shell the database boundary is `client/lib/browser-db.js`
+(IndexedDB `orbit-browser`). Documents in the `documents` store carry a
+`collection` field (`messages`, `contacts`, `photos`, `files`, `secrets`,
+`secrets`-backed vault, `code_runs`, `code_tests`, `test_runs`, `test_cases`,
+etc.) and the same public JSON shapes as the Node data routes. Sensitive list
+responses redact `value`/`secret`/`password`; `/api/vault/:id/reveal` returns
+the full secret object only for that request.
+
+In Node mode `lib/mongo.server.js` is the only database boundary. It uses the
+official `mongodb` driver and exposes one database (`MONGODB_DB`, default `db`),
 `createMongoClient()`, `getDb()`/`getDataDb()` aliases, `COLLECTIONS`,
 `ObjectId`, and idempotent schema/index setup (`ensureSchema()`). Existing
 personal collections are preserved; schema setup adds indexes and collections
@@ -108,7 +194,9 @@ or legacy `db.logs` writer.
 
 ## HTTP API
 
-All JSON over HTTP on `HOST:PORT` (default `127.0.0.1:3000`):
+All JSON over HTTP on `HOST:PORT` (default `127.0.0.1:3000`). In static mode
+`static-api.js` answers these same paths in-process; routes marked “bridge”
+require the Node process and return `503 STATIC` otherwise.
 
 | Endpoint | Methods | Purpose |
 | --- | --- | --- |
@@ -121,13 +209,16 @@ All JSON over HTTP on `HOST:PORT` (default `127.0.0.1:3000`):
 | `/api/state` | `GET` | All state values (`prefix` optional) |
 | `/api/state/:key` | `GET`, `PUT`/`POST` | Read or append a state write |
 | `/api/state/:key` | `DELETE` | Not exposed over HTTP; deletions use `deleteState` server-side |
-| `/api/media/drive/:id` | `GET`, `HEAD` | Preview/download a stored Drive copy (unlocked session); byte ranges and `?download=1` |
-| `/api/fs/import` | `POST` | Copy a stored text Drive file into the workspace |
-| `/api/fn/:name` | `GET`, `POST` | Read a stored lambda and evaluate it in-process |
+| `/api/media/drive/:id` | `GET`, `HEAD` | Preview/download a stored Drive copy (unlocked session); byte ranges and `?download=1` (bridge) |
+| `/api/fs/import` | `POST` | Copy a stored text Drive file into the workspace (static: from browser `files` docs) |
+| `/api/fn/:name` | `GET`, `POST` | Read a stored lambda and evaluate it in-process (Node or browser) |
 | `/api/fn/wiki-strip`, `/api/fn/wiki-terms` | `GET`, `POST` | Seeded wiki passes: prose, or `{ plain, terms }` |
-| `/api/web/config` | `GET` | Search URL and proxy port |
-| `/api/web/fetch` | `POST` | Load resources with the cookie jar and SSRF guard (shell origin only) |
-| `/api/web/p/<base64url(origin)>/...` | `GET`, `HEAD`, `POST` | Framed page through the proxy origin |
+| `/api/web/config` | `GET` | Search URL and proxy port (`proxy:false, direct:true` in static mode) |
+| `/api/web/fetch` | `POST` | Load resources with the cookie jar and SSRF guard (shell origin only, bridge) |
+| `/api/web/p/<base64url(origin)>/...` | `GET`, `HEAD`, `POST` | Framed page through the proxy origin (bridge; `503 STATIC` in static mode) |
+| `/api/browser/state`, `/api/browser/logins[/:id]`, `/api/browser/cookies/clear` | `GET`, `POST`, `DELETE` | Browser login metadata, cookie counts/clearing and login capture |
+| `/api/ingest`, `/api/ingest/catalog`, `/api/ingest/sources/:id/*`, `/api/ingest/accounts/*` | `GET`, `POST` | Ingestion state/catalog, toggles, queued runs, GitHub/Google account actions |
+| `/api/camera/captures` | `POST` | Store a camera capture as a self-contained photo (static) or media row (bridge) |
 | `/api/code/test` | `POST` | Save (optional), invoke and record a lambda test verdict |
 | `/api/code/tests` | `GET` | Test history (`name`, `limit`) |
 | `/api/code/tests/summary` | `GET` | Pass rate, streak, average duration and latest checks |
@@ -151,28 +242,35 @@ Removed duplicate/legacy endpoints return 404: `/api/bus/*`, `/api/config`,
   personal-data collection changes (also drives cache invalidation).
 - comment heartbeat (`: ping`) every 15 seconds.
 
-`server/sse.mjs` writes chunked HTTP/1.1 directly to the socket under `bin/msr`
-(because qnode's HTTP shim buffers `res.write()` until `res.end()`), and uses
-normal `ServerResponse` streaming under Node.
+`server/sse.mjs` writes chunked HTTP/1.1 directly to the socket using
+`ServerResponse` streaming under Node. The static shell replaces SSE with the
+in-process browser bus (`browser-events.js` + optional `BroadcastChannel`);
+`GET /api/events/stream` returns `503 STATIC`.
 
 ## Client and offline behaviour
 
-- `client/lib/bus-client.js`: one SSE connection, parses `hello`/`event`/`data`.
+- `client/lib/bus-client.js`: one SSE connection in Node mode, parsing
+  `hello`/`event`/`data`; in static mode it exposes `browser-events.js` as an
+  always-connected in-process bus.
 - `client/lib/data-client.js`: REST helpers for `/api/state`, `/api/events`,
-  `/api/commands`, and data routes.
+  `/api/commands`, and data routes. `client/lib/api-client.js` routes them to
+  `static-api.js` in static mode and over HTTP otherwise.
 - `client/lib/store.js` + `client/lib/local-db.js`: IndexedDB mirror of state
-  for instant offline paint and an outbox of pending state writes. Writes paint
-  locally and queue; replay is triggered only by writes, the browser `online`
-  event, or returning to visibility. There is no retry timer/polling loop.
-- The browser app is the in-shell framing proxy (`:3001`) with offline library
-  routes. The old local-engine/remote browser path and CDP/rclone Google Photos
-  automation were removed; existing personal data (including legacy Photos
-  session cookies used for thumbnails) is left intact.
-- Icons are a Mongo-backed sprite (`db.icons`, `/api/icons.svg`). Seed the
-  catalog from the vendored Tabler JSON with `npm run icons:import`; the
-  pinned set lives in `ingest/icons/pinned.json`.
-- Personal data, world data, caches, and UI state all live in local Mongo, so
-  the shell remains useful when the internet drops.
+  for instant offline paint and an outbox of pending state writes in Node mode.
+  Writes paint locally and queue; replay is triggered only by writes, the
+  browser `online` event, or returning to visibility. There is no retry
+  timer/polling loop. In static mode IndexedDB is already the source of truth.
+- The browser app uses the Node framing proxy (`:3001`) when `/api/web/config`
+  reports `proxy: true`. In static mode it loads sites directly in a sandboxed
+  same-origin-allowed iframe (`proxy: false`) and uses direct CDP autofill when
+  `ORBIT_CDP_URL` is configured; cross-site `X-Frame-Options` policies still
+  apply.
+- Icons are a sprite generated at static-build time (`icons.svg`) from the
+  vendored Tabler catalog and pinned list (`ingest/icons/*`). In Node mode they
+  are served from `db.icons` (`/api/icons.svg`); seed with `npm run icons:import`.
+- Personal data, world data, caches, and UI state live in browser IndexedDB in
+  static mode and in local Mongo in Node mode, so the shell remains useful when
+  the internet drops.
 
 ## Background workers
 
@@ -324,42 +422,29 @@ vocabulary up to 50%. Encoding a category *and* a member is strictly worse
 prediction, not as bytes; the remaining byte win (~15-18%) needs bit-level
 entropy coding, which costs random access into the stream.
 
-## qnode compatibility patch
+## Legacy qnode compatibility
 
-`bin/msr` uses qnode, whose `Transform.push()` reports backpressure for buffers
-larger than 16 KiB even with a flowing data listener. The official MongoDB
-driver's `SizedMessageTransform` treats that as fatal, so any Mongo document
-over ~16 KiB failed with `MongoNetworkError: connection closed`.
-`scripts/patch-mongodb.mjs` (run by `postinstall`) idempotently makes that push
-non-fatal; it is also correct under Node.js.
-
-Two other qnode differences are load-bearing:
-
-- Media responses must buffer: `createReadStream(...).pipe(res)` never ends
-  the response under `bin/msr`. `server/routes/data.mjs` reads the file and
-  calls `res.end(bytes)` (with `content-length`/range handling in the route).
-- qnode evaluates modules in a shared top-level scope, so a later module's
-  generic helper (`createHash`, `sha256`) can overwrite another module's
-  binding, including an imported one. Keep top-level helpers module-prefixed
-  (`fsCreateHash`, `codeStoreSha256`, …) instead of redeclaring common names.
+The `bin/msr` qnode/QuickJS launcher has been removed; the Node bridge and tests
+run under Node.js. `scripts/patch-mongodb.mjs` (run by `postinstall`) remains
+for older installs: it idempotently stops the MongoDB driver's
+`SizedMessageTransform` from treating `Transform.push()` backpressure as fatal
+for documents over 16 KiB, and is harmless under Node. Media responses still
+buffer bytes and call `res.end(bytes)` with range handling, which also avoids
+stream-lifetime differences across runtimes.
 
 ## Tests
 
-`test/harness.mjs` is a small in-repo replacement for `node:test`; qnode does
-not provide that module, and the suite should report into MongoDB rather than
-only to a terminal.
+`test/harness.mjs` is a small self-contained replacement for `node:test`.
 
 ```bash
 npm test          # node test/run.mjs
-npm run test:msr  # bin/msr test/run.mjs
 ```
 
 `test/run.mjs` runs one test file per child process and receives a single JSON
 result line over stdout, so nothing is written to disk. Per-file processes are
-required for isolation: the Mongo wrapper caches its database, `offline.test`
-replaces global `fetch`, and qnode evaluates top-level module declarations in a
-shared scope. Cases and verdicts are persisted in `test_runs` / `test_cases`
-(bounded to recent history) and exposed through:
+required for isolation: the Mongo wrapper caches its database and `offline.test`
+replaces global `fetch`. Cases and verdicts are persisted in `test_runs` /
+`test_cases` (bounded to recent history) and exposed through:
 
 | Route | Method | Purpose |
 | --- | --- | --- |
@@ -377,24 +462,32 @@ Suites:
   projections/state, commands, logs, errors.
 - `test/http-sse.test.mjs`: REST endpoints, SSE hello/replay/live/cursor
   ordering, state/logs/commands, Drive import, lambda tests, removed endpoints
-  return 404. The SSE client is a raw `net` reader because qnode's `fetch`
-  resolves headers but never exposes the response body.
+  return 404. The SSE client is a raw `net` reader so it can observe streamed
+  chunks without buffering the whole response.
 - `test/offline.test.mjs`: IndexedDB store paint/outbox/flush with
   `fake-indexeddb`, including offline writes and recovery.
 - `test/test-runs.test.mjs`: run/case persistence, filters and summary trends.
 - `test/workspace.test.mjs`: expectation evaluator, Drive row normalization and
   stable Drive-id paths.
+- `test/static-api.test.mjs`: browser-local `/api/*` parity using
+  `fake-indexeddb` and no MongoDB.
+- `test/static-transport.test.mjs`: direct CDP discovery/evaluate, the
+  `ws-bridge` ping/tunnel/relay HTTP contract, transport fallback and HTTPS
+  mixed-content errors against local test servers.
 
 Lambda verdicts are separate: `POST /api/code/test` evaluates source in the
-server process and records `code_tests` under `/api/code/tests*`.
+server process (or the page in static mode) and records `code_tests` under
+`/api/code/tests*`.
 
 ## Removed components
 
+- `bin/msr` (legacy qnode/QuickJS launcher), its `test:msr` script, and the
+  Nomad/container deployment path.
 - Custom Mongo wire driver, separate `orbit` database, `lib/bus.server.js`,
   duplicate bus/observability/config routes.
 - `lib/quickjs.runner.js`: lambdas no longer get a temp directory, materialized
-  source or a spawned runtime per call. `lib/lambda-eval.js` evaluates stored
-  source in-process.
+  source or a spawned runtime per call. `client/lib/lambda-eval.js` (shared
+  with Node) evaluates stored source in-process.
 - Warden supervisor (`ingest/warden`), PM2 references, stale Mongo
   `services`/`tasks` supervision docs, rclone/CDP Google Photos ingestion and
   container-based deployment files.

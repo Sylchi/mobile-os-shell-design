@@ -1,6 +1,6 @@
 // Seed db.icons from the vendored Tabler catalog. The catalog is the source
 // for the shell's sprite; pinning is controlled by ingest/icons/pinned.json.
-// Run with Node (not bin/msr) so the official driver's bulkWrite is available.
+// Run with Node so the official driver's bulkWrite is available.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

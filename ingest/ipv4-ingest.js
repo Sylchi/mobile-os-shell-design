@@ -1,4 +1,4 @@
-import * as std from 'qjs:std';
+import { std } from '../lib/quickjs.manifest.js';
 import { mkdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';

@@ -1,10 +1,10 @@
 /**
  * Streaming HTTP responses (SSE).
  *
- * The QuickJS/qnode HTTP shim used by `bin/msr` buffers `res.write()` until
- * `res.end()`, so a normal ServerResponse cannot stream. In that runtime we
- * write a standards-compliant chunked HTTP/1.1 response directly to the
- * request socket. Under Node the regular response object streams normally.
+ * Under Node the regular response object streams normally. The legacy
+ * QuickJS/qnode HTTP shim buffered `res.write()` until `res.end()`, so for a
+ * buffered response object we write a standards-compliant chunked HTTP/1.1
+ * response directly to the request socket.
  */
 export function openEventStream(req, res, headers = {}) {
   const socket = res.socket ?? req.socket;

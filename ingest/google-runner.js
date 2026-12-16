@@ -95,7 +95,7 @@ async function main() {
 
   if (!(await auth.hasTokens())) {
     console.error("⚠ OAuth2 tokens not found.");
-    console.error("Run: ../bin/msr index.js google-auth (from ingest/)");
+    console.error("Run: node index.js google-auth (from ingest/)");
     console.error("Waiting for authentication...\n");
 
     while (!(await auth.hasTokens())) {

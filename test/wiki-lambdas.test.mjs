@@ -3,12 +3,9 @@ import assert from 'node:assert/strict';
 import { MongoClient } from 'mongodb';
 
 /**
- * Stored-lambda coverage for the wiki passes. The seeding path uses the
- * filesystem layer, which imports `qjs:std`, so this only runs under msr; the
- * pure functions themselves are covered under both runtimes in
- * `wiki-terms.test.mjs`.
+ * Stored-lambda coverage for the wiki passes. The pure functions themselves
+ * are covered without MongoDB in `wiki-terms.test.mjs`.
  */
-const IS_MSR = Boolean(process.versions.qnode);
 const TEST_DB = `os_shell_test_wiki_lambda_${process.pid}`;
 const MONGO_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/?replicaSet=rs0';
 
@@ -22,7 +19,7 @@ async function dropTestDb() {
   await client.close();
 }
 
-test('the wiki passes survive serialization into stored lambdas', { skip: !IS_MSR }, async () => {
+test('the wiki passes survive serialization into stored lambdas', async () => {
   process.env.MONGODB_DB = TEST_DB;
   await dropTestDb();
   const mongo = await import('../lib/mongo.server.js');

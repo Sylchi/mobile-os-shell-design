@@ -232,8 +232,8 @@ export async function handleVault(req, res, pathname, url) {
 /**
  * Send a file body with explicit buffering.
  *
- * qnode's `createReadStream(...).pipe(res)` never ends the response, so media
- * routes read the file and hand the bytes to `res.end` instead. Drive exports
+ * Media routes read the file and hand the bytes to `res.end` so range handling
+ * is explicit and the behavior matches older buffered runtimes. Drive exports
  * are capped at 25 MB by the ingestor, which keeps this bounded.
  */
 async function sendFileRange(res, path, { start, end } = {}) {

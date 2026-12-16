@@ -1,5 +1,5 @@
-#!/usr/bin/env msr
-import * as std from 'qjs:std';
+#!/usr/bin/env node
+import { std } from '../lib/quickjs.manifest.js';
 
 import { existsSync, readFileSync, cpSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -22,7 +22,7 @@ const HELP = `
 Data Scraper - GitHub + Wikipedia + Google
 
 Usage:
-  ../bin/msr index.js <command> [options]
+  node index.js <command> [options]
 
 === GitHub Commands ===
 
@@ -106,11 +106,11 @@ Usage:
 
 === Examples ===
 
-  ../bin/msr index.js discover --limit=10000
-  ../bin/msr index.js wiki-ingest --limit=5000
-  ../bin/msr index.js google-auth
-  ../bin/msr index.js google-sync
-  ../bin/msr index.js stats
+  node index.js discover --limit=10000
+  node index.js wiki-ingest --limit=5000
+  node index.js google-auth
+  node index.js google-sync
+  node index.js stats
 
 === Secret Commands ===
 
@@ -357,7 +357,7 @@ async function main() {
       const dir = args.positionalArgs[0];
 
       if (!dir) {
-        console.error("Usage: ../bin/msr index.js google-photos-import <takeout-dir>");
+        console.error("Usage: node index.js google-photos-import <takeout-dir>");
         std.exit(1);
       }
       if (!existsSync(dir)) {
@@ -411,7 +411,7 @@ async function main() {
         const ready = await ingestor.waitForSelection(session.id);
         if (!ready) {
           console.error(
-            `\nNo selection received. Resume later with: ../bin/msr index.js google-photos --session=${session.id}`
+            `\nNo selection received. Resume later with: node index.js google-photos --session=${session.id}`
           );
           process.exitCode = 1;
           return;
@@ -425,7 +425,7 @@ async function main() {
         console.error(`\n✗ Photos import failed: ${error.message}`);
         if (String(error.message).includes("403")) {
           console.error(
-            "  The Photos Picker scope is missing. Run: ../bin/msr index.js google-auth"
+            "  The Photos Picker scope is missing. Run: node index.js google-auth"
           );
           console.error("  then open the printed URL and pass the code back.");
         }
@@ -509,7 +509,7 @@ async function main() {
       case "set": {
         const value = args.value ?? args.positionalArgs[1];
         if (!name || value == null) {
-          console.error("Usage: ../bin/msr index.js secret set <name> <value> [--domain=<d>] [--type=<t>] [--username=<u>]");
+          console.error("Usage: node index.js secret set <name> <value> [--domain=<d>] [--type=<t>] [--username=<u>]");
           std.exit(1);
         }
         await secrets.set(name, value, {
@@ -522,7 +522,7 @@ async function main() {
       }
       case "remove": {
         if (!name) {
-          console.error("Usage: ../bin/msr index.js secret remove <name>");
+          console.error("Usage: node index.js secret remove <name>");
           std.exit(1);
         }
         await secrets.remove(name);
@@ -532,7 +532,7 @@ async function main() {
       case "import": {
         const file = name;
         if (!file || !existsSync(file)) {
-          console.error("Usage: ../bin/msr index.js secret import <csv-file>");
+          console.error("Usage: node index.js secret import <csv-file>");
           std.exit(1);
         }
         let count = 0;
@@ -664,7 +664,7 @@ async function main() {
   const token = await secrets.get("github_token");
   if (!token) {
     console.error("Error: no github_token in the secret store");
-    console.error("Store one with: ../bin/msr index.js set-token <token>");
+    console.error("Store one with: node index.js set-token <token>");
     std.exit(1);
   }
 
@@ -868,7 +868,7 @@ async function main() {
       case "set-token": {
         const value = args.value;
         if (!value) {
-          console.error("Usage: ../bin/msr index.js set-token <token>");
+          console.error("Usage: node index.js set-token <token>");
           std.exit(1);
         }
         await secrets.set("github_token", value, {

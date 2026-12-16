@@ -1,4 +1,4 @@
-import * as std from 'qjs:std'; import * as osmod from 'qjs:os'; import { readBinaryFile, readTextFile, listDir } from '../../lib/quickjs.manifest.js';
+import { std, os as osmod, readBinaryFile, readTextFile, listDir } from '../../lib/quickjs.manifest.js';
 async function readFile(p,enc){ if(enc==='utf8'||enc==='utf-8') return readTextFile(p); return readBinaryFile(p); }
 async function readdir(p,opts){ const names=listDir(p).filter(n=>n!=='.'&&n!=='..'); if(opts?.withFileTypes) return names.map(name=>{ let isDir=false; try{ const st=osmod.stat(p+'/'+name)[0]??osmod.stat(p+'/'+name); isDir=((st.mode&0o170000)===0o040000);}catch{} return {name,isDirectory:()=>isDir,isFile:()=>!isDir}; }); return names; }
 import { exists as existsSync, readBinaryFile as _rb, readTextFile as _rt } from '../../lib/quickjs.manifest.js';

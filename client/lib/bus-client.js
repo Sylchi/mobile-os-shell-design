@@ -4,11 +4,29 @@
  */
 import { apiPost } from './api-client.js';
 import { isStaticMode } from './runtime.js';
+import { subscribeBrowserData, subscribeBrowserEvents } from './browser-events.js';
 
 export function connectBus(handlers = {}) {
   if (isStaticMode()) {
-    handlers.onStatus?.(false);
-    return () => undefined;
+    let disposed = false;
+    // Report the local bus as connected on the next tick so callers can finish
+    // wiring their handlers before the first callback, matching SSE open.
+    queueMicrotask(() => {
+      if (disposed) return;
+      handlers.onStatus?.(true);
+      handlers.onHello?.({ now: new Date().toISOString() });
+    });
+    const stopEvents = subscribeBrowserEvents(event => {
+      if (!disposed) handlers.onEvent?.(event);
+    });
+    const stopData = subscribeBrowserData(change => {
+      if (!disposed) handlers.onData?.(change);
+    });
+    return () => {
+      disposed = true;
+      stopEvents();
+      stopData();
+    };
   }
   if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
     return () => undefined;

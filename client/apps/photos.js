@@ -5,6 +5,7 @@ import { formatBytes, fullDate } from '../lib/format.js';
 import { renderEmpty, renderHeader, renderLoading } from './shared.js';
 import { DataView, renderDataStatus, renderToolbar } from './data-view.js';
 import { infiniteScroll } from './paged.js';
+import { isStaticMode } from '../lib/runtime.js';
 
 const SORTS = [
   { value: 'newest', label: 'Newest first' },
@@ -177,7 +178,11 @@ export class PhotosApp extends OrbitElement {
                   `
               : renderEmpty({ title: 'No photos', text: 'No indexed photo matches this view or search.' })}
           ${this.data.error && !visible.length
-            ? html`<p class="local-note">The photo index could not be read. MongoDB may still be starting.</p>`
+            ? html`<p class="local-note">
+                ${isStaticMode()
+                  ? 'The photo index could not be read from browser storage.'
+                  : 'The photo index could not be read. MongoDB may still be starting.'}
+              </p>`
             : nothing}
           ${renderDataStatus(this.data, 'items')}
         </div>

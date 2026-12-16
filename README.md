@@ -1,59 +1,126 @@
 # Mobile OS Shell
 
-A personal, local-first web OS shell backed by one MongoDB database and one
-append-only event log. The shell UI, REST/SSE API, offline IndexedDB mirror,
-framing-proxy browser, and ingestion workers all run from this repository.
+A personal, local-first mobile OS shell that runs mostly as static browser
+code. The page owns its data and logic: state, events, files, lambdas, saved
+logins and browser activity live in IndexedDB, `/api/*` requests are answered
+in-process by a browser-local router, and a service worker keeps the shell
+available offline. Direct CDP connections and a WebSocket bootstrap relay cover
+the cases that need a separate browser or remote network path.
+
+An optional Node + MongoDB bridge remains in the repository for the older
+host-backed deployment and for the few host-only capabilities a page cannot
+provide itself (Wi-Fi/Bluetooth radios, backlight, sink volume, battery).
 
 See `ARCHITECTURE.md` for the design and API reference, and `GOALS.md` for the
 product goals.
 
-## Quick start
+## Static browser build
 
-Requirements:
-
-- Node.js (runs the server and tests; `./bin/msr` is the legacy
-  qnode/QuickJS launcher and is no longer used by the jobs).
-- MongoDB running as a replica set `rs0` at `127.0.0.1:27017` (data at
-  `/data/mongodb` on this host).
-
-Install JS dependencies:
+The primary deployment is a plain static tree with no bundler:
 
 ```bash
 npm install
+npm run build:static            # writes dist/
+# or: node scripts/build-static.mjs /path/to/site
+# or: STATIC_OUT_DIR=site npm run build:static
 ```
 
-`postinstall` runs `scripts/patch-mongodb.mjs`, an idempotent qnode
-compatibility patch for the official MongoDB driver (documents over 16 KiB).
-Re-run it manually with `node scripts/patch-mongodb.mjs` if you ever replace
-`node_modules/mongodb` without running install scripts.
+The script copies `public/` and `client/` verbatim, injects
+`<meta name="orbit-mode" content="static">` into the entry HTML, generates the
+root `icons.svg` sprite from the vendored Tabler catalog and pinned list, and
+writes `.nojekyll` so the output can be served as-is (including from GitHub
+Pages project subpaths). It refuses to overwrite the repository root,
+`public/`, or `client/`.
 
-Seed the shell icon catalog (pinned glyphs plus the full Tabler set) with:
+Optional relay, CDP and host bridge configuration:
 
 ```bash
-npm run icons:import
+ORBIT_RELAY_URL=wss://relay.example \
+ORBIT_CDP_URL=https://cdp.example \
+ORBIT_HOST_URL=https://localhost:8443 \
+  npm run build:static
 ```
 
-Run the server in the foreground:
+Those inject `<meta name="orbit-relay-url" content="...">`,
+`<meta name="orbit-cdp-url" content="...">` and
+`<meta name="orbit-host-url" content="...">`. `orbit-host-url` points the
+static shell's `/api/system/*` and `/api/network/*` calls (Wi-Fi/Bluetooth,
+brightness, volume) at a loopback HTTPS bridge; `scripts/pi-host-bridge.mjs`
+is the Raspberry Pi kiosk implementation, serving those routes and proxying
+Chromium CDP under the same TLS origin so an HTTPS page avoids mixed content
+and Private Network Access blocks. The default relay is
+`ws://172.245.67.49:9002` (the `ws-bridge` host with Tor SOCKS); the direct CDP
+default is `http://127.0.0.1:9222`. Browsers block `ws://`/`http://` from an
+HTTPS page, so an HTTPS-hosted shell must point these at TLS-terminated
+`wss://`/`https://` endpoints (or be opened from `http://localhost`).
+`client/lib/relay.js` and `client/lib/cdp.js` report `INSECURE_RELAY` /
+`INSECURE_CDP` instead of a vague connection failure when the scheme is mixed.
+Verify a bridge with `relayPing()` or `relayHttp()` (for example against an
+onion service).
+
+In static mode:
+
+- `client/lib/static-api.js` answers the same `/api/*` paths as the Node
+  bridge inside the page (`api-client.js` routes there when the mode meta tag
+  is present). Data lives in the IndexedDB database `orbit-browser`.
+- `client/lib/browser-db.js` owns the schema (`kv`, `documents`, `events`,
+  `fs_nodes`, `fs_revisions`) with an in-memory fallback when `indexedDB` is
+  unavailable, and per-resource mutation locks.
+- `client/lib/browser-events.js` is the append-only event log, command log and
+  optional cross-tab `BroadcastChannel` fan-out; `bus-client.js` reports it as
+  an always-connected bus.
+- `client/lib/browser-fs.js` implements `/work` and `/fn` nodes with
+  revisions; `browser-functions.js` evaluates stored lambdas in the page and
+  records runs/tests as IndexedDB documents. Built-in `web-*` and `wiki-*`
+  passes are seeded once and upgrade only when untouched (`seededHash`).
+- `client/lib/browser-web.js`, `browser-ingest.js` and `browser-camera.js`
+  implement browser logins/cookie metadata, ingestion state plus direct GitHub
+  connect/device-flow operations, and camera captures stored as self-contained
+  photos. Vault reveals return the same object shape as the Node bridge.
+- `client/apps/browser.js` detects `proxy: false` from `/api/web/config` and
+  loads sites directly in the sandboxed frame (with its own origin storage)
+  instead of using `/api/web/p/*`.
+- Storage routes that need a host process stay honest: host system/network
+  controls, passkeys, the Google OAuth callback and host-proxied page fetching
+  return explicit `503 STATIC` errors or `NO_OAUTH_CLIENT`.
+- `public/sw.js` caches the shell and media, supports push/doorbell signals,
+  and works under a project subpath.
+
+Direct CDP and relay transports are plain browser modules under `client/lib/`:
+
+- `client/lib/cdp.js` discovers targets via `/json/version` and `/json/list`
+  and speaks the WebSocket JSON protocol directly. An HTTPS page has the same
+  mixed-content rule for `ws://` CDP endpoints as it does for the relay.
+- `client/lib/relay.js` speaks the `ws-bridge` contract (`ping` → `pong`, JSON
+  `{host, port}` → `{event:"open"}` then raw tunnel bytes) and provides
+  `openRelayTunnel`, `relayHttp` and `relayPing`.
+- `client/lib/transport.js` wraps both in a dedicated module worker
+  (`client/workers/transport-worker.js`) when `Worker` is available and falls
+  back to in-page calls otherwise. The Browser app uses it in direct mode for
+  CDP credential autofill when an `orbit-cdp-url` endpoint is configured.
+
+## Optional Node + MongoDB bridge
+
+Requirements:
+
+- Node.js (runs the Node bridge, workers and tests).
+- MongoDB running as a replica set `rs0` at `127.0.0.1:27017` (data at
+  `/data/mongodb` on this host).
 
 ```bash
-npm start
-# or: node server/server.mjs
+npm install
+npm run icons:import   # seed db.icons from the vendored Tabler catalog
+npm start              # or: node server/server.mjs
 ```
 
-It listens on `127.0.0.1:3000` (API/UI shell) and `127.0.0.1:3001` (web framing
-proxy). Override with `HOST`, `PORT`, `ORBIT_WEB_PROXY_PORT`, `MONGODB_URI`
-(default `mongodb://127.0.0.1:27017/?replicaSet=rs0`), and `MONGODB_DB`
-(default `db`).
+The server listens on `127.0.0.1:3000` (API/UI shell) and `127.0.0.1:3001`
+(web framing proxy). Override with `HOST`, `PORT`, `ORBIT_WEB_PROXY_PORT`,
+`MONGODB_URI` (default `mongodb://127.0.0.1:27017/?replicaSet=rs0`), and
+`MONGODB_DB` (default `db`).
 
-## Host services
-
-There is no Nomad, no container runtime and no second supervisor. systemd (or
-the kiosk session launcher) starts two host services: `mongod` and the single
-Orbit Node process (`node server/server.mjs`). Everything else runs in the
-browser tab or is started on demand.
-
-The server is deliberately small. It exposes the Mongo-backed API/SSE surface
-plus the handful of host capabilities a browser cannot provide itself:
+There is no Nomad, no container runtime and no second supervisor. `mongod`
+and the single Orbit Node process are the only host services. The Node process
+keeps the host bridge and legacy Mongo-backed API:
 
 | Bridge | Why it is server-side |
 | --- | --- |
@@ -62,15 +129,8 @@ plus the handful of host capabilities a browser cannot provide itself:
 | `/api/system/volume` | Default audio sink via `pactl` or `wpctl` |
 | `/api/system` | Battery, backlight and host facts from `/proc` + `/sys` |
 
-Browser-native capabilities replace the old bridges: WebRTC for calls, WebAuthn
-for passkeys, Web Bluetooth where available, and direct CDP/WebSocket
-connections from page code. The removed host bridges were the PTY/SSH Terminal,
-Docker/containerd sockets, raw TCP tunneling, keyboard-layout switching,
-fingerprint/fprintd unlock, `orbitd` device state, hardware inventory, and the
-Nomad job specs that supervised them.
-
-On-demand ingestion is triggered from Accounts (`POST /api/ingest/.../run`) or
-run directly, for example:
+On-demand Node ingestion is still started from Accounts
+(`POST /api/ingest/.../run`) or directly, for example:
 
 ```bash
 node ingest/google-runner.js   # incremental Google sync for enabled sources
@@ -78,41 +138,28 @@ node ingest/github-runner.js   # GitHub discover/fetch (GITHUB_MODE)
 node ingest/journal-forward.mjs
 ```
 
-The direction is to move ingestion into browser workers (postMessage + CDP)
-with config and code in IndexedDB, leaving the Node process only for MongoDB,
-SSE, and the light host bridge above. The GitHub workers read
-`db.secrets.github_token`; Accounts → GitHub → **Create GitHub credential**
-creates an OAuth app owned by your GitHub account (device flow on, token expiry
-off) and stores a non-expiring token; this needs a github.com login in the
-Browser app. If the token is revoked later, run the same action again.
+In the static shell `runIngestion` queues a `command.requested` event for a
+browser worker instead of spawning a host process. Accounts can store a GitHub
+token directly or run GitHub's device flow after a one-time OAuth app client
+id is saved (`NO_OAUTH_CLIENT` guides the user to setup); Google OAuth still
+needs a host callback in this build.
 
 ## Tests and checks
 
 ```bash
-npm test          # custom runner; records the run in MongoDB
-npm run test:msr  # same suite under bin/msr
-npm run check
+npm test          # custom Node runner; records the run when MongoDB is available
+npm run check     # node --check over the server, client, scripts and tests
+npm run build:static
 ```
 
 `test/harness.mjs` implements the small API the suite uses (`test`,
 `describe`/`it`, `before`/`after`, `beforeEach`/`afterEach`, skip/todo).
 `test/run.mjs` runs one file per child process and receives the results as a
-single JSON line on stdout — no temporary result files. A process per file is
-the isolation boundary: `lib/mongo.server.js` caches its database, the offline
-test replaces global `fetch`, and qnode shares top-level module scope.
-
-Every run is recorded in `test_runs` + `test_cases` (capped history) and can be
-read from an unlocked shell:
-
-- `GET /api/tests/summary` — run count, pass rate, streak, latest run.
-- `GET /api/tests/runs?limit=&ok=` — recent runs.
-- `GET /api/tests/runs/:id` — one run with per-case verdicts and errors.
-
-`--no-record` (or `ORBIT_TEST_NO_RECORD=1`) skips the database write. Test
-databases are throwaway `MONGODB_DB` databases; the run history goes to the
-configured database (default `db`) and is additive. This is separate from
-lambda tests: `POST /api/code/test` evaluates a function in the server process and
-records verdicts in `code_tests`.
+single JSON line on stdout — no temporary result files. The Node-only Mongo
+suites fail with `ECONNREFUSED 127.0.0.1:27017` when MongoDB is not running;
+the static suites (`test/static-api.test.mjs` and
+`test/static-transport.test.mjs`) run without MongoDB, using
+`fake-indexeddb` and a local WebSocket test server.
 
 Suites:
 
@@ -122,54 +169,65 @@ Suites:
 - `test/test-runs.test.mjs` — run/case persistence and trend summaries.
 - `test/workspace.test.mjs` — expectation evaluation, Drive row normalization,
   stable Drive-id file paths.
+- `test/entities.test.mjs`, `test/identity.test.mjs` — People entities/receipts
+  and signed contact identity.
+- `test/static-api.test.mjs` — browser-local `/api/*` parity: IndexedDB state,
+  events, entities/inbox, filesystem, lambdas/runs/tests, vault redaction,
+  browser logins/cookies, ingestion state, camera captures, test history and
+  built-in lambda seeding.
+- `test/static-transport.test.mjs` — direct CDP discovery/evaluate, the
+  `ws-bridge` ping/tunnel/relay HTTP contract, transport fallback and HTTPS
+  mixed-content errors against local test servers.
+
+Repository test history (`test_runs` / `test_cases`) is exposed through
+`GET /api/tests/summary`, `GET /api/tests/runs?limit=&ok=` and
+`GET /api/tests/runs/:id`. In static mode those routes read test-run documents
+from IndexedDB when present and otherwise report an honest empty history. This
+is separate from lambda tests: `POST /api/code/test` evaluates a stored lambda
+and records verdicts in `code_tests` (IndexedDB documents in static mode).
 
 ## Runtime notes
 
 ### Event log and API
 
-- Append-only log: `db.events`; state/logs/commands/progress derive from events.
-- Occurrence time `at` is separate from insertion time `recordedAt`; cursor is
-  `_id` (`after` query param or `Last-Event-ID`).
+- Append-only log: `db.events` in Node/Mongo, or the `events` store in the
+  browser `orbit-browser` IndexedDB database.
+- Occurrence time `at` is separate from insertion time; the Node cursor is
+  `_id` (`after` query param or `Last-Event-ID`), the static log uses the same
+  cursor semantics over local events.
 - Unified API under `/api/events`, `/api/events/:id`, `/api/events/stream`,
   `/api/logs`, `/api/commands`, `/api/commands/:id`, `/api/state`,
   `/api/state/:key`. Removed endpoints (`/api/bus/*`, `/api/config*`,
   `/api/os/state*`) return 404.
 - Producer commands are fire-and-forget (`POST /api/commands` returns 202);
-  results arrive as correlated events. No wait/lease/polling loops.
-
-### SSE under `bin/msr`
-
-qnode's HTTP shim buffers `res.write()` until `res.end()`, so `server/sse.mjs`
-writes chunked HTTP/1.1 directly to the request socket under `bin/msr` and uses
-the normal response stream under Node. Verify with:
-
-```bash
-curl -N -H 'Accept: text/event-stream' \
-  'http://127.0.0.1:3000/api/events/stream?after=<event-id>'
-```
+  results arrive as correlated events. There are no wait/lease/polling loops.
+- Static mode replaces SSE with the in-process browser event bus (plus optional
+  `BroadcastChannel` fan-out); `/api/events/stream` reports `503 STATIC`.
 
 ### Offline behaviour
 
-The client keeps an IndexedDB mirror of state and an outbox of pending writes.
-Writes paint immediately and queue locally; replay is triggered by writes, the
-browser `online` event, or returning to visibility. There are no retry timers
-or polling loops. Personal/world data is served from local Mongo, so the shell
-remains usable without internet.
+The client keeps an IndexedDB mirror of state and an outbox of pending writes
+for the Node bridge. Writes paint immediately and queue locally; replay is
+triggered by writes, the browser `online` event, or returning to visibility.
+There are no retry timers or polling loops. In static mode the browser database
+is the source of truth, so no mirroring is needed. `public/sw.js` caches the
+shell modules, styles, fonts and icon sprite for offline boots.
 
-The browser app uses the framing proxy (`:3001`) and offline library routes.
-Resource loading (`POST /api/web/fetch`) and the stored `web-tokenize`,
-`web-select` and `web-rewrite` lambdas are the start of the local pipeline; the
-iframe stays as the fallback path. Removed: local-engine/remote browser path,
-Warden/PM2 supervision, rclone/CDP
-Google Photos scraping, Docker deployment files, and legacy duplicate bus APIs.
-Existing personal Mongo collections (including legacy Photos session cookies
-for thumbnails) are left untouched.
+The browser app uses the Node framing proxy (`:3001`) when `/api/web/config`
+reports `proxy: true`. In static mode it loads sites directly in the sandboxed
+iframe (`proxy: false`); cross-site `X-Frame-Options` policies apply and the
+shell cannot inject into the frame, so autofill uses a matching direct CDP page
+target when `orbit-cdp-url` is configured, or stays manual in the
+Vault/credentials sheet. Resource loading through the host proxy
+(`POST /api/web/fetch`) and the stored `web-tokenize`, `web-select` and
+`web-rewrite` lambdas are the local pipeline passes; the iframe remains the
+fallback path.
 
 ### Files, workspace and lambda tests
 
-The Files app has two tabs. **Drive** lists `google_items` and previews the
-local copy; **Workspace** edits text/code stored in `fs_nodes` (`/work` files
-and `/fn` lambdas).
+The Files app has two tabs. **Drive** lists `google_items` (or browser-local
+`files` documents in static mode) and previews local copies; **Workspace**
+edits text/code stored in `fs_nodes` (`/work` files and `/fn` lambdas).
 
 The Drive ingestor no longer keeps metadata only. Each cycle it:
 
@@ -198,23 +256,29 @@ Media and workspace routes:
 - `GET /api/media/drive/:id` previews the stored copy (byte ranges supported;
   requires an unlocked shell); `?download=1` forces an attachment download.
 - `POST /api/fs/import` copies a stored text Drive file into `/work` (a
-  numbered copy is created if the name exists).
+  numbered copy is created if the name exists). In static mode it imports
+  browser `files` documents instead.
 - `POST /api/code/test` saves source (optional), invokes the lambda, checks
   `expect` (`ok`, `status`, `contains`, `json`) and records the verdict in
   `code_tests`.
-- `GET/POST /api/fn/:name` reads that lambda from Mongo and evaluates it in the
-  server process. `call('/fn/name', request)` loads and evaluates another stored
-  lambda the same way. No source is written to disk or executed with the
-  filesystem in between.
+- `GET/POST /api/fn/:name` reads that lambda from `/fn` and evaluates it in the
+  page (or server process in Node mode). `call('/fn/name', request)` loads and
+  evaluates another stored lambda the same way. No source is written to disk
+  or executed with the filesystem in between.
 - `POST /api/web/fetch` loads one or more resources through the Mongo cookie
-  jar and SSRF guard and returns decoded text or base64 bytes. The seeded
-  `web-tokenize`, `web-select` and `web-rewrite` lambdas are the browser's
-  token/resource/HTML passes; each scans one flat list and only does one job.
+  jar and SSRF guard (Node bridge only) and returns decoded text or base64
+  bytes. The seeded `web-tokenize`, `web-select` and `web-rewrite` lambdas are
+  the browser's token/resource/HTML passes; each scans one flat list and only
+  does one job.
 - `GET /api/code/tests/summary?name=` returns pass rate, average duration,
   streak and the latest checks; `GET /api/code/tests` returns history.
+- Camera captures (`POST /api/camera/captures`) become `photos` documents; the
+  static shell stores self-contained data URLs so Photos works without a media
+  endpoint.
 
-The expectation evaluator is `lib/test-eval.js`; the UI shows the pass rate and
-the per-check reason, so a failing lambda is diagnosable from the shell.
+The expectation evaluator is under `client/lib/test-eval.js` (re-exported by
+`lib/test-eval.js`); the UI shows the pass rate and the per-check reason, so a
+failing lambda is diagnosable from the shell.
 
 ### Wiki term index
 
@@ -229,7 +293,8 @@ term index adds a smaller, addressable resolution on top of it:
 
 The passes are `wiki-strip` (wikitext → prose) and `wiki-terms` (wikitext →
 `{ plain, terms }`), stored as lambdas and editable in Functions. The worker
-imports the same functions from `lib/wiki-terms.js`; there is no second
+and the static seeder share the implementation in `client/lib/wiki-terms.js`
+(`lib/wiki-terms.js` is a Node re-export shim); there is no second
 implementation.
 
 Measured on 4,000 articles spread across the id space:
@@ -246,17 +311,17 @@ Measured on 4,000 articles spread across the id space:
 Run it bounded first; `--dry-run` reads and measures without writing:
 
 ```bash
-bin/msr ingest/wiki-index.js --sample=20000 --limit=5000 --dry-run
-bin/msr ingest/wiki-index.js --limit=5000      # write a measured slice
+node ingest/wiki-index.js --sample=20000 --limit=5000 --dry-run
+node ingest/wiki-index.js --limit=5000      # write a measured slice
 ```
 
 `node ingest/wiki-index.js` is the continuous worker (one cursor, 60-second
 idle re-check when run without `--limit`). It is a bulk job: run it when you
 want it. The worker is resumable and idempotent: a batch is written before its
 cursor moves, re-running rewrites the same rows, and vocabulary ids are never
-renumbered.
-This stage is a forward index only; an inverted term → article index is the
-next layer, and is sized from the measured frequencies rather than guessed.
+renumbered. This stage is a forward index only; an inverted term → article
+index is the next layer, and is sized from the measured frequencies rather than
+guessed.
 
 ### Wiki constraints (what may follow what)
 
@@ -290,8 +355,8 @@ so its constraint is free at read time. The rule set is a few hundred rows and
 rebuilds in seconds:
 
 ```bash
-bin/msr ingest/wiki-invariants.js          # write
-bin/msr ingest/wiki-invariants.js --dry-run
+node ingest/wiki-invariants.js          # write
+node ingest/wiki-invariants.js --dry-run
 ```
 
 A word that follows no known anchor is unconstrained, which is the honest
@@ -299,11 +364,11 @@ answer; the layer never guesses.
 
 ### Logs and troubleshooting
 
-- Unified logs: `/api/logs` or `log.appended` events in `db.events`.
+- Unified logs: `/api/logs` or `log.appended` events in the event log.
 - `journal-forward` imports journald entries with source = unit or syslog
   identifier; run `node ingest/journal-forward.mjs` to start it.
 - MongoDB logs: `/var/log/mongodb/mongod.log`.
-- Orbit server logs: the foreground `npm start` output or your kiosk unit's
+- Orbit Node server logs: the foreground `npm start` output or your kiosk unit's
   `journalctl -u <orbit-unit>`.
 - If Mongo reads over 16 KiB fail with `MongoNetworkError: connection closed`,
   run `node scripts/patch-mongodb.mjs` and restart the server.

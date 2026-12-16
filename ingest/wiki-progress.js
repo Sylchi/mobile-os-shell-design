@@ -1,4 +1,4 @@
-import * as std from 'qjs:std';
+import { std } from '../lib/quickjs.manifest.js';
 import { createMongoClient, DB_NAME } from '../lib/mongo.server.js';
 
 /**

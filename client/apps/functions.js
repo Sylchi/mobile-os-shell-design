@@ -14,6 +14,7 @@ import {
   saveFunction,
 } from '../lib/system-client.js';
 import { renderLoading } from './shared.js';
+import { isStaticMode } from '../lib/runtime.js';
 
 const TEMPLATE = `export default {
   async fetch(request) {
@@ -548,8 +549,8 @@ export class FunctionsPanel extends OrbitElement {
           <button ?disabled=${Boolean(this.busy)} @click=${() => this.startNew()}>New</button>
         </div>
         <p class="security-note">
-          A request names the lambda; the server reads its source from Mongo and
-          evaluates it in-process. <code>call('/fn/name', request)</code> composes
+          A request names the lambda; ${isStaticMode() ? 'the page reads its source from IndexedDB' : 'the server reads its source from Mongo'}
+          and evaluates it in-process. <code>call('/fn/name', request)</code> composes
           another stored lambda the same way. Nothing is written to disk.
         </p>
       </div>

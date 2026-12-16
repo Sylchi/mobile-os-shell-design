@@ -1,4 +1,6 @@
 import { apiDelete, apiGet, apiPost, apiPut, queryString } from './api-client.js';
+import { isStaticMode } from './runtime.js';
+import { invokeHttpFunction } from './browser-functions.js';
 
 export async function fetchSystemInfo() {
   try {
@@ -67,7 +69,11 @@ export const runFunctionTest = (name, body = {}) =>
  * `requestJson`, a lambda result is the response itself: a 404 or 500 is data
  * to show in the console, not a transport error.
  */
-export async function invokeStoredFunction(name, { method = 'GET', body, headers = {} } = {}) {
+export async function invokeStoredFunction(name, options = {}) {
+  if (isStaticMode()) {
+    return await invokeHttpFunction(name, options);
+  }
+  const { method = 'GET', body, headers = {} } = options;
   const started = performance.now();
   const response = await fetch(`/api/fn/${encodeURIComponent(name)}`, {
     method,

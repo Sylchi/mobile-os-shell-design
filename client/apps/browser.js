@@ -3,6 +3,7 @@ import { icon } from '../lib/icon.js';
 import { apiDelete, apiGet, apiPost } from '../lib/api-client.js';
 import { getDoc, getStats, getWikiArticle, revealSecret, searchLibrary } from '../lib/data-client.js';
 import { formatBytes } from '../lib/format.js';
+import { cdpTargets, evaluateCdp, transportConfig } from '../lib/transport.js';
 import { browserBookmarks } from '../stores/settings.js';
 import { renderEmpty, renderHeader, renderLoading } from './shared.js';
 
@@ -11,19 +12,25 @@ import { renderEmpty, renderHeader, renderLoading } from './shared.js';
  *
  * Two surfaces live behind one launcher icon:
  *
- *  - `web` is a real browser. A sandboxed iframe points at `/api/web/p/...`,
- *    the server-side framing proxy, so sites that send `X-Frame-Options` can
- *    still be read. Assets load directly from the site through an injected
- *    `<base>`; links and GET forms are handed back to the shell by a bridge
- *    script, which keeps the address bar and history honest.
+ *  - `web` is a real browser. With the Node bridge, a sandboxed iframe points
+ *    at `/api/web/p/...`, the server-side framing proxy, so sites that send
+ *    `X-Frame-Options` can still be read. Assets load directly from the site
+ *    through an injected `<base>`; links and GET forms are handed back to the
+ *    shell by a bridge script, which keeps the address bar and history honest.
+ *    In static mode (`/api/web/config` reports `proxy: false`) the iframe loads
+ *    the site's URL directly. Cross-site framing policies then apply and the
+ *    shell cannot inject its bridge or autofill into the frame, but the page
+ *    keeps its own cookies/storage under `allow-same-origin` because it is
+ *    cross-origin to the shell.
  *  - `library` is the original offline Wikipedia/RFC reader. It stays because
  *    the local library is useful when the network is not.
  *
- * Pages are served from a dedicated proxy origin (`ORBIT_WEB_PROXY_PORT`), so
- * the iframe can keep `allow-same-origin` — sites need storage to work — while
- * remaining cross-origin to the shell and `/api/*`. If that listener is not
- * available, the proxy falls back to the shell origin and the client drops
- * `allow-same-origin`, giving the document an opaque origin.
+ * With the Node bridge, pages are served from a dedicated proxy origin
+ * (`ORBIT_WEB_PROXY_PORT`), so the iframe can keep `allow-same-origin` — sites
+ * need storage to work — while remaining cross-origin to the shell and
+ * `/api/*`. If that listener is not available, the proxy falls back to the
+ * shell origin and the client drops `allow-same-origin`, giving the document
+ * an opaque origin.
  */
 
 const DEFAULT_SEARCH = 'https://html.duckduckgo.com/html/?q=';
@@ -49,6 +56,60 @@ const createTab = id => ({
   token: 0,
 });
 
+/**
+ * Expression evaluated inside a matching CDP page target. It mirrors the
+ * framing proxy's fill bridge: find the visible password field, pick the
+ * username input from the same form (or the document), set values through the
+ * native setter so frameworks notice, and focus the password field.
+ */
+function cdpFillExpression({ username, password }) {
+  return `(() => {
+  const username = ${JSON.stringify(String(username ?? ''))};
+  const password = ${JSON.stringify(String(password ?? ''))};
+  const visible = input => {
+    if (!input || input.disabled || input.readOnly) return false;
+    const style = getComputedStyle(input);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = input.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const typeOf = input => (input.getAttribute('type') || 'text').toLowerCase();
+  const inputs = Array.from(document.querySelectorAll('input')).filter(visible);
+  const passwordField = inputs.find(input => typeOf(input) === 'password');
+  if (!passwordField) return { filled: false, fields: 0 };
+  const scope = passwordField.form || document;
+  const fields = scope === document ? inputs : Array.from(scope.querySelectorAll('input')).filter(visible);
+  const candidates = fields.filter(
+    input => input !== passwordField && ['text', 'email', 'tel'].includes(typeOf(input)),
+  );
+  const userField =
+    candidates.find(input =>
+      /user|email|login|account/i.test(
+        [input.name, input.id, input.getAttribute('autocomplete') || '', input.getAttribute('placeholder') || ''].join(' '),
+      ),
+    ) || candidates[0] || null;
+  const setValue = (input, value) => {
+    const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (descriptor && descriptor.set) descriptor.set.call(input, value);
+    else input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  let count = 0;
+  if (userField && username) {
+    setValue(userField, username);
+    count += 1;
+  }
+  if (password) {
+    setValue(passwordField, password);
+    count += 1;
+  }
+  passwordField.focus();
+  return { filled: count > 0, fields: count };
+})()`;
+}
+
 export class BrowserApp extends OrbitElement {
   static properties = {
     onBack: { attribute: false },
@@ -68,6 +129,7 @@ export class BrowserApp extends OrbitElement {
   searchUrl = DEFAULT_SEARCH;
   proxyBase = '';
   proxyStorage = false;
+  direct = false;
   tabs = [createTab(1)];
   activeTabId = 1;
   tabsOpen = false;
@@ -119,6 +181,7 @@ export class BrowserApp extends OrbitElement {
     apiGet('/api/web/config')
       .then(config => {
         if (config?.searchUrl) this.searchUrl = config.searchUrl;
+        this.direct = config?.proxy === false;
         const proxyPort = Number(config?.proxyPort ?? 0);
         const ownPort = Number(location.port || (location.protocol === 'https:' ? 443 : 80));
         const host = location.hostname;
@@ -129,9 +192,12 @@ export class BrowserApp extends OrbitElement {
         // only used for plain HTTP: a TLS certificate for the shell's hostname
         // would not cover the alias. Everywhere else the frame stays opaque.
         const alias = loopback && location.protocol === 'http:';
-        if (proxyPort && proxyPort !== ownPort) {
+        if (!this.direct && proxyPort && proxyPort !== ownPort) {
           this.proxyBase = `${location.protocol}//${alias ? 'orbit-web.localhost' : host}:${proxyPort}`;
           this.proxyStorage = alias;
+        } else {
+          this.proxyBase = '';
+          this.proxyStorage = false;
         }
         this.requestUpdate();
       })
@@ -163,6 +229,26 @@ export class BrowserApp extends OrbitElement {
     } catch {
       return value;
     }
+  }
+
+  hostnameOf(value) {
+    try {
+      return new URL(value).hostname.replace(/^www\./, '').toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+
+  matchingCdpTarget(targets) {
+    const host = this.hostnameOf(this.tab.url);
+    if (!host) return null;
+    return (
+      (targets ?? []).find(target => {
+        if (target?.type !== 'page' || !target.webSocketDebuggerUrl || !this.isHttp(target.url)) return false;
+        const targetHost = this.hostnameOf(target.url);
+        return targetHost === host || targetHost.endsWith(`.${host}`) || host.endsWith(`.${targetHost}`);
+      }) ?? null
+    );
   }
 
   /** Decode tracking redirects that refuse to redirect for non-browser clients. */
@@ -236,6 +322,7 @@ export class BrowserApp extends OrbitElement {
 
   proxyUrl(target, token) {
     const url = new URL(target);
+    if (this.direct) return url.href;
     const origin = btoa(url.origin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     const params = new URLSearchParams(url.search);
     if (token) params.set('__orbit', String(token));
@@ -246,7 +333,12 @@ export class BrowserApp extends OrbitElement {
 
   iframeSandbox() {
     const capabilities = 'allow-scripts allow-forms allow-popups allow-modals allow-downloads';
-    return this.proxyStorage ? `allow-same-origin ${capabilities}` : capabilities;
+    // Proxied frames only get same-origin storage when served from the dedicated
+    // proxy origin. In static/direct mode the frame is the real remote site
+    // (cross-origin to the shell), so allowing same-origin preserves its own
+    // cookies and storage without exposing shell IndexedDB.
+    if (this.direct || this.proxyStorage) return `allow-same-origin ${capabilities}`;
+    return capabilities;
   }
 
   frameSource(tab) {
@@ -446,11 +538,47 @@ export class BrowserApp extends OrbitElement {
     }
   }
 
+  async fillThroughCdp(login, username, password) {
+    const config = transportConfig();
+    if (!config.cdpConfigured) {
+      this.notify(
+        'Direct frames cannot be scripted by the shell; set ORBIT_CDP_URL at build time and open a matching CDP page target to autofill.',
+      );
+      return;
+    }
+    try {
+      const targets = await cdpTargets({ baseUrl: config.cdpUrl, timeoutMs: 4000 });
+      const target = this.matchingCdpTarget(targets);
+      if (!target) {
+        this.notify(`No CDP page target matches ${this.hostOf(this.tab.url)} at ${config.cdpUrl}`);
+        return;
+      }
+      const result = await evaluateCdp(cdpFillExpression({ username, password }), {
+        baseUrl: config.cdpUrl,
+        targetId: target.id,
+        timeoutMs: 6000,
+      });
+      if (!result?.value?.filled) {
+        this.notify('No login form was found in that CDP target');
+        return;
+      }
+      this.closeCredentials();
+      this.notify(`Filled login for ${username || login.domain} via CDP`);
+    } catch (error) {
+      this.notify(error?.message || 'Could not fill that login through CDP');
+    }
+  }
+
   async fillCredential(login) {
     try {
       const secret = await revealSecret(login.id);
       if (!secret?.value) {
         this.notify('That password could not be read');
+        return;
+      }
+      const username = secret.username || login.username || '';
+      if (this.direct) {
+        await this.fillThroughCdp(login, username, secret.value);
         return;
       }
       const frame = this.frameRef.value;
@@ -462,13 +590,13 @@ export class BrowserApp extends OrbitElement {
         {
           source: 'orbit-shell',
           type: 'fill',
-          username: secret.username || login.username || '',
+          username,
           password: secret.value,
         },
         origin,
       );
       this.closeCredentials();
-      this.notify(`Filled login for ${login.username || login.domain}`);
+      this.notify(`Filled login for ${username || login.domain}`);
     } catch (error) {
       this.notify(error?.message || 'Could not fill that login');
     }
@@ -851,8 +979,12 @@ export class BrowserApp extends OrbitElement {
           <span class="browser-hero-icon">${icon('globe', 24)}</span>
           <div class="browser-hero-copy">
             <span class="section-label">ORBIT BROWSER</span>
-            <b>Pages load through this machine</b>
-            <small>Sandboxed frames · Mongo cookie jar · local token/rewrite passes</small>
+            <b>${this.direct ? 'Sites load directly in the frame' : 'Pages load through this machine'}</b>
+            <small>
+              ${this.direct
+                ? 'Sandboxed frame · IndexedDB logins · direct site connections'
+                : 'Sandboxed frames · Mongo cookie jar · local token/rewrite passes'}
+            </small>
           </div>
         </div>
 
@@ -931,7 +1063,8 @@ export class BrowserApp extends OrbitElement {
             <b>Passwords &amp; cookies</b>
             <small>
               ${Number(this.credentialsTotals.logins ?? 0).toLocaleString()} logins ·
-              ${Number(this.credentialsTotals.cookies ?? 0).toLocaleString()} cookies in MongoDB
+              ${Number(this.credentialsTotals.cookies ?? 0).toLocaleString()} cookies in
+              ${this.direct ? 'IndexedDB' : 'MongoDB'}
             </small>
           </span>
           ${icon('chevron-right', 18)}
@@ -1035,7 +1168,7 @@ export class BrowserApp extends OrbitElement {
       >
         <div class="browser-sheet-head">
           <b>${host ? 'Passwords' : 'Passwords & cookies'}</b>
-          <span class="browser-sheet-host">${host || 'MongoDB'}</span>
+          <span class="browser-sheet-host">${host || (this.direct ? 'IndexedDB' : 'MongoDB')}</span>
           <button
             class="browser-sheet-close"
             aria-label="Close passwords"
@@ -1068,8 +1201,9 @@ export class BrowserApp extends OrbitElement {
                         `,
                       )
                     : html`<p class="browser-credentials-empty">
-                        No saved logins for this site yet. Sign in and Orbit saves the login when the form
-                        submits.
+                        ${this.direct
+                          ? 'No saved logins for this site yet. Direct frames cannot capture form submissions; add or import logins through Vault.'
+                          : 'No saved logins for this site yet. Sign in and Orbit saves the login when the form submits.'}
                       </p>`}
                 </div>
 
@@ -1086,7 +1220,9 @@ export class BrowserApp extends OrbitElement {
                   >Clear</button>
                 </div>
                 <small class="browser-credentials-note">
-                  Stored in MongoDB on this machine. The page never sees the cookie jar.
+                  ${this.direct
+                    ? 'Stored in this browser with IndexedDB. Direct site frames keep their own cookies.'
+                    : 'Stored in MongoDB on this machine. The page never sees the cookie jar.'}
                 </small>
               `
             : html`
@@ -1101,8 +1237,9 @@ export class BrowserApp extends OrbitElement {
                   </div>
                 </div>
                 <p class="browser-credentials-empty">
-                  Open a site and tap the key in the toolbar to fill a saved login. Sign-ins are
-                  captured automatically; cookies keep the session between pages.
+                  ${this.direct
+                    ? 'Open a site and tap the key in the toolbar to review saved logins. Direct frames keep their own session; use Vault for manual entries.'
+                    : 'Open a site and tap the key in the toolbar to fill a saved login. Sign-ins are captured automatically; cookies keep the session between pages.'}
                 </p>
                 <button
                   class="browser-sheet-new browser-credentials-vault"
@@ -1112,7 +1249,9 @@ export class BrowserApp extends OrbitElement {
                   }}
                 >${icon('key', 15)} Manage in Vault</button>
                 <small class="browser-credentials-note">
-                  The same secrets and cookies collections the host-browser import writes.
+                  ${this.direct
+                    ? 'The browser keeps its secrets and cookie metadata in IndexedDB.'
+                    : 'The same secrets and cookies collections the host-browser import writes.'}
                 </small>
               `}
       </div>

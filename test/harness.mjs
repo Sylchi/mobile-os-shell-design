@@ -1,9 +1,8 @@
 /**
  * Minimal test API for this repository.
  *
- * `node:test` does not exist under `bin/msr`, and the suite should report into
- * Mongo instead of only printing to a terminal. This harness implements the
- * parts the suite uses — `test`, `describe`/`it`, `before`, `after`,
+ * The suite reports results into Mongo in addition to stdout, and this harness
+ * implements the parts the suite uses — `test`, `describe`/`it`, `before`, `after`,
  * `beforeEach`, `afterEach`, plus skip/todo — with no runtime dependencies.
  *
  * Tests register synchronously at import time; `runRegistered()` executes them

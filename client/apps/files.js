@@ -5,6 +5,7 @@ import { formatBytes, fullDate } from '../lib/format.js';
 import { renderEmpty, renderHeader, renderLoading } from './shared.js';
 import { DataView, renderDataStatus, renderToolbar } from './data-view.js';
 import { infiniteScroll } from './paged.js';
+import { isStaticMode } from '../lib/runtime.js';
 import {
   getCodeTestSummary,
   getCodeTests,
@@ -467,7 +468,7 @@ export class FilesApp extends OrbitElement {
         <div class="security-row">
           <span>
             Local workspace
-            <small>Text and code in MongoDB · versions and tests recorded</small>
+            <small>Text and code in ${isStaticMode() ? 'IndexedDB' : 'MongoDB'} · versions and tests recorded</small>
           </span>
           <span class="security-badge">${this.workspaceNodes.length}</span>
         </div>
