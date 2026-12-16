@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en" class="bg-background dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#090d0f" />
+    <meta
+      name="description"
+      content="A touch-first mobile operating system prototype with a complete launcher, system controls, and built-in apps."
+    />
+    <title>Orbit OS — A mobile operating system</title>
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="./icon-light-32x32.png" media="(prefers-color-scheme: light)" />
+    <link rel="icon" href="./icon-dark-32x32.png" media="(prefers-color-scheme: dark)" />
+    <link rel="apple-touch-icon" href="./apple-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Orbit OS" />
+    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./elements.css" />
+
+    <!-- No bundler: the browser resolves the same bare specifiers the source
+         uses, straight into the vendored copies of Lit and Nanostores.
+         Relative URLs keep the shell portable to GitHub Pages project paths. -->
+    <script type="importmap">
+      {
+        "imports": {
+          "lit": "./vendor/lit/index.js",
+          "lit/": "./vendor/lit/",
+          "lit-html": "./vendor/lit-html/lit-html.js",
+          "lit-html/": "./vendor/lit-html/",
+          "lit-element/": "./vendor/lit-element/",
+          "@lit/reactive-element": "./vendor/@lit/reactive-element/reactive-element.js",
+          "@lit/reactive-element/": "./vendor/@lit/reactive-element/",
+          "nanostores": "./vendor/nanostores/index.js",
+          "nanostores/": "./vendor/nanostores/"
+        }
+      }
+    </script>
+      <meta name="orbit-mode" content="static" />
+      <meta name="orbit-cdp-url" content="https://localhost:8443" />
+      <meta name="orbit-host-url" content="https://localhost:8443" />
+  </head>
+  <body class="font-sans antialiased">
+    <div id="root"></div>
+    <script type="module" src="./client/main.js"></script>
+  </body>
+</html>
