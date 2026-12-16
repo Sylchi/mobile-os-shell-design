@@ -129,73 +129,72 @@ async function handleApi(req, res, url, pathname) {
     return;
   }
   if (pathname === '/api/network' || pathname.startsWith('/api/network/')) {
-    await handleNetwork(req, res, url, pathname);
+    await handleNetwork(req, res, url, pathname === '/api/network' ? '/api/network/status' : pathname);
     return;
   }
   respondJson(res, 404, { error: 'Not found' });
 }
 
-const server = https.createServer(
-  {
-    cert: readFileSync(CERT_FILE),
-    key: readFileSync(KEY_FILE),
-    minVersion: 'TLSv1.2',
-  },
-  async (req, res) => {
-    const origin = req.headers.origin || '';
-    let url;
-    try {
-      url = new URL(req.url ?? '/', `https://${req.headers.host || `localhost:${PORT}`}`);
-    } catch {
-      respondJson(res, 400, { error: 'Bad request' });
-      return;
-    }
-    let pathname;
-    try {
-      pathname = decodeURIComponent(url.pathname);
-    } catch {
-      respondJson(res, 400, { error: 'Bad request' });
-      return;
-    }
-    if (pathname.length > 1 && pathname.endsWith('/')) pathname = pathname.replace(/\/+$/, '');
+const tlsOptions = {
+  cert: readFileSync(CERT_FILE),
+  key: readFileSync(KEY_FILE),
+  minVersion: 'TLSv1.2',
+};
 
-    if (!originAllowed(origin)) {
-      respondJson(res, 403, { error: 'Origin not allowed' });
+async function handleRequest(req, res) {
+  const origin = req.headers.origin || '';
+  let url;
+  try {
+    url = new URL(req.url ?? '/', `https://${req.headers.host || `localhost:${PORT}`}`);
+  } catch {
+    respondJson(res, 400, { error: 'Bad request' });
+    return;
+  }
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    respondJson(res, 400, { error: 'Bad request' });
+    return;
+  }
+  if (pathname.length > 1 && pathname.endsWith('/')) pathname = pathname.replace(/\/+$/, '');
+
+  if (!originAllowed(origin)) {
+    respondJson(res, 403, { error: 'Origin not allowed' });
+    return;
+  }
+  if (req.method === 'OPTIONS') {
+    preflight(req, res, origin);
+    return;
+  }
+
+  try {
+    if (pathname === '/api' || pathname.startsWith('/api/')) {
+      setCors(res, origin);
+      await handleApi(req, res, url, pathname);
       return;
     }
-    if (req.method === 'OPTIONS') {
-      preflight(req, res, origin);
+    if (pathname === '/json' || pathname.startsWith('/json/') || pathname.startsWith('/cdp/json/')) {
+      proxyCdpHttp(req, res, url, pathname, origin);
       return;
     }
-
-    try {
-      if (pathname === '/api' || pathname.startsWith('/api/')) {
-        setCors(res, origin);
-        await handleApi(req, res, url, pathname);
-        return;
-      }
-      if (pathname === '/json' || pathname.startsWith('/json/') || pathname.startsWith('/cdp/json/')) {
-        proxyCdpHttp(req, res, url, pathname, origin);
-        return;
-      }
-      if (pathname === '/healthz') {
-        setCors(res, origin);
-        respondJson(res, 200, { ok: true });
-        return;
-      }
-      respondJson(res, 404, { error: 'Not found' });
-    } catch (error) {
-      if (!res.headersSent) {
-        setCors(res, origin);
-        respondJson(res, 500, { error: error?.message || 'Host bridge request failed' });
-      } else {
-        res.destroy();
-      }
+    if (pathname === '/healthz') {
+      setCors(res, origin);
+      respondJson(res, 200, { ok: true });
+      return;
     }
-  },
-);
+    respondJson(res, 404, { error: 'Not found' });
+  } catch (error) {
+    if (!res.headersSent) {
+      setCors(res, origin);
+      respondJson(res, 500, { error: error?.message || 'Host bridge request failed' });
+    } else {
+      res.destroy();
+    }
+  }
+}
 
-server.on('upgrade', (req, socket, head) => {
+function handleUpgrade(req, socket, head) {
   const origin = req.headers.origin || '';
   if (!originAllowed(origin)) {
     socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
@@ -236,19 +235,31 @@ server.on('upgrade', (req, socket, head) => {
   socket.on('error', closeBoth);
   upstream.on('close', () => socket.destroy());
   socket.on('close', () => upstream.destroy());
-});
+}
 
-server.on('error', error => {
-  console.error(`orbit-host-bridge: ${error.message}`);
-  process.exit(1);
-});
+const servers = [];
 
-server.listen(PORT, HOST, () => {
-  console.log(`orbit-host-bridge listening on https://${HOST}:${PORT}`);
-});
+function listenBridge(host) {
+  const server = https.createServer(tlsOptions, handleRequest);
+  server.on('upgrade', handleUpgrade);
+  server.on('error', error => {
+    if (host === '::1') return;
+    console.error(`orbit-host-bridge: ${error.message}`);
+    process.exit(1);
+  });
+  server.listen(PORT, host, () => {
+    if (!servers.includes(server)) servers.push(server);
+    console.log(`orbit-host-bridge listening on https://${host.includes(':') ? `[${host}]` : host}:${PORT}`);
+  });
+  return server;
+}
+
+listenBridge(HOST);
+if (HOST === '127.0.0.1') listenBridge('::1');
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
-    server.close(() => process.exit(0));
+    for (const server of servers) server.close();
+    process.exit(0);
   });
 }
