@@ -7,34 +7,40 @@ services are only used by background ingestion workers.
 
 ## Runtime and process ownership
 
-- **systemd** owns host services: `mongod` and the Nomad agent (`nomad.service`).
-- **Nomad** (official package, `raw_exec` driver) owns application processes.
-  There is no container runtime, no Warden, and no second supervisor.
-- **Node.js** runs the server, the workers and the test suite. `bin/msr`
-  (qnode/QuickJS) remains only as a legacy launcher.
-- All application jobs use `/usr/bin/env -C <cwd> <command> ...` because this
-  Nomad version rejects a task-level `cwd`. They run as user `ken`; `/var/lib/nomad`
-  is mode `0711` via `deploy/tmpfiles.d/nomad.conf` so allocations are
-  traversable while allocation/task directories keep their restrictive modes.
+- **systemd / kiosk launcher** starts the host services: `mongod` and the
+  single Orbit Node process.
+- **Node.js** runs the server, the framing proxy, the test suite and on-demand
+  ingestions. `bin/msr` (qnode/QuickJS) remains only as a legacy launcher.
+- There is no Nomad, no container runtime, and no second supervisor.
+- The server is runnable directly: `npm start` (or
+  `node server/server.mjs`). It listens on `127.0.0.1:3000` (API/UI shell) and
+  `127.0.0.1:3001` (web framing proxy).
 
-Job specs live in `deploy/jobs/`:
+### Host bridge (the only host-specific API surface)
 
-| Job | Process | Purpose |
-| --- | --- | --- |
-| `orbit-server` | `node server/server.mjs` | REST + SSE shell server on `127.0.0.1:3000` and framing proxy on `:3001` |
-| `journal-forward` | `node ingest/journal-forward.mjs` | Mirrors systemd journal into `log.appended` events |
-| `github-discover` | `node github-runner.js` (`GITHUB_MODE=discover`) | Seeds popular repos and advances enumeration |
-| `github-fetch` | `node github-runner.js` (`GITHUB_MODE=fetch`) | Fetches trees and content, most-starred first |
-| `world-wiki` (4 groups, opt-in) | `node world/wiki-enrich.js` | Sharded Wikipedia world enrichment |
-| `world-gmail` (opt-in) | `node world/gmail-enrich.js` | Converts stored Gmail items into world documents/events |
-| `google-sync` | `node google-runner.js` | Incremental Google sync for enabled sources |
+The browser owns everything it can do natively (WebRTC media, WebAuthn
+passkeys, Web Bluetooth, IndexedDB/OPFS, fetch/WebSocket/CDP from page code).
+The server keeps only the capabilities a page cannot reach:
 
-`world-wiki` and `world-gmail` are bulk enrichment passes and are stopped by
-default; they can saturate the CPU. `npm run jobs:run` starts the always-on
-shell jobs, while `npm run jobs:run:all` includes the world enrichers.
+| Route | Implementation |
+| --- | --- |
+| `/api/network/*` | `lib/network-system.server.js` (`iwctl` + `bluetoothctl`) |
+| `/api/system/brightness` | `lib/system-core.mjs` (logind D-Bus, then sysfs) |
+| `/api/system/volume` | `server/routes/system.mjs` (`pactl` or `wpctl`) |
+| `/api/system` | `lib/system-core.mjs` (`/proc`, `/sys`, UPower fallback) |
 
-The server is also runnable directly for development: `npm start` (or
-`./bin/msr server/server.mjs`).
+Removed host bridges and their clients: Terminal PTY/SSH
+(`/api/terminal/*`), Docker and containerd sockets (`/api/docker/*`,
+`/api/containerd/*`), raw TCP tunneling (`/api/net/socket`, `/api/net/config`),
+keyboard layout switching (`/api/input/keyboard`), hardware inventory
+(`/api/system/hardware`), fprintd/orbitd fingerprint unlock
+(`/api/auth/fingerprint/*`), and the Nomad job specs under `deploy/`.
+
+Workers (`ingest/google-runner.js`, `ingest/github-runner.js`,
+`ingest/journal-forward.mjs`, `ingest/wiki-index.js`) are plain Node scripts run
+on demand from the Accounts UI or a shell. The intended next step is to run
+ingestion in browser workers (postMessage + CDP) with config/code in IndexedDB
+and move the filesystem layer there too.
 
 ## Database
 
@@ -170,7 +176,7 @@ normal `ServerResponse` streaming under Node.
 
 ## Background workers
 
-- `github-runner.js`: two Nomad jobs (`discover`, `fetch`) over the same Mongo
+- `github-runner.js`: runs in `discover` or `fetch` mode over the same Mongo
   collections; pure-JS git smart-HTTP/pack parsing (`ingest/git/`) without a
   `git` binary. Token comes from `db.secrets.github_token`. Accounts →
   GitHub creates the OAuth app from the Browser session on first use (device

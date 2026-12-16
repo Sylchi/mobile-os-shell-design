@@ -15,7 +15,7 @@ const LIVE_COLLECTIONS = {
   files: { collections: ['google_items'], services: ['drive'] },
   contacts: { collections: ['google_items'], services: ['contacts'] },
   vault: { collections: ['secrets'] },
-  messages: { collections: ['google_items', 'facebook_messages', 'facebook_threads', 'os_outbox'], services: ['gmail'] },
+  messages: { collections: ['google_items', 'facebook_messages', 'facebook_threads', 'os_outbox', 'entities', 'entity_messages'], services: ['gmail'] },
   mail: { collections: ['google_items'], services: ['gmail'] },
 };
 

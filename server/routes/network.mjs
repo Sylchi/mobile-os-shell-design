@@ -1,7 +1,23 @@
+import { execFile } from 'node:child_process';
 import { std } from '../../lib/quickjs.manifest.js';
 import { os } from '../../lib/quickjs.manifest.js';
 import { path, fileURLToPath, exists, readTextFile, readBinaryFile, mkdirp, writeTextFile } from '../../lib/quickjs.manifest.js';
-import { sendJson, wantMethod} from '../http.mjs';
+import { readJson, sendJson, wantMethod } from '../http.mjs';
+import {
+  NetworkCommandError,
+  bluetoothConnect,
+  bluetoothDisconnect,
+  bluetoothForget,
+  bluetoothPair,
+  bluetoothScan,
+  bluetoothSetPower,
+  bluetoothStatus,
+  wifiConnect,
+  wifiDisconnect,
+  wifiPower,
+  wifiScan,
+  wifiStatus,
+} from '../../lib/network-system.server.js';
 
 /* Public-network diagnostics for the Runtime app.
  *
@@ -357,7 +373,109 @@ async function collect() {
 let cache = null;
 let inFlight = null;
 
-export async function handleNetwork(req, res, url) {
+const NETWORK_READ = {
+  '/api/network/wifi': wifiStatus,
+  '/api/network/bluetooth': bluetoothStatus,
+};
+
+async function body(req) {
+  try {
+    return (await readJson(req)) ?? {};
+  } catch {
+    throw new NetworkCommandError('A JSON body is required', 400, 'INVALID_BODY');
+  }
+}
+
+function sendNetworkError(res, error) {
+  if (error instanceof NetworkCommandError) {
+    sendJson(res, error.status, { error: error.message, code: error.code });
+    return;
+  }
+  sendJson(res, 500, { error: error?.message || 'The network request failed' });
+}
+
+/**
+ * `/api/network/status` is the public latency probe. Everything under
+ * `/api/network/wifi|bluetooth` controls the host radios and returns the same
+ * shape the panels render, so the UI never has to merge partial state.
+ */
+export async function handleNetwork(req, res, url, pathname = '/api/network/status') {
+  if (pathname === '/api/network/status') return handleNetworkDiagnostics(req, res, url);
+
+  try {
+    if (NETWORK_READ[pathname]) {
+      if (!wantMethod(req, res, 'GET')) return;
+      sendJson(res, 200, await NETWORK_READ[pathname]());
+      return;
+    }
+
+    if (pathname === '/api/network/wifi/scan') {
+      if (!wantMethod(req, res, 'POST')) return;
+      sendJson(res, 200, await wifiScan());
+      return;
+    }
+    if (pathname === '/api/network/wifi/connect') {
+      if (!wantMethod(req, res, 'POST')) return;
+      const input = await body(req);
+      sendJson(res, 200, await wifiConnect({ ssid: input.ssid, password: input.password }));
+      return;
+    }
+    if (pathname === '/api/network/wifi/disconnect') {
+      if (!wantMethod(req, res, 'POST')) return;
+      sendJson(res, 200, await wifiDisconnect());
+      return;
+    }
+    if (pathname === '/api/network/wifi/power') {
+      if (!wantMethod(req, res, 'POST')) return;
+      const input = await body(req);
+      sendJson(res, 200, await wifiPower(Boolean(input.on)));
+      return;
+    }
+
+    if (pathname === '/api/network/bluetooth/scan') {
+      if (!wantMethod(req, res, 'POST')) return;
+      const input = await body(req);
+      sendJson(res, 200, await bluetoothScan({ seconds: input.seconds }));
+      return;
+    }
+    if (pathname === '/api/network/bluetooth/power') {
+      if (!wantMethod(req, res, 'POST')) return;
+      const input = await body(req);
+      sendJson(res, 200, await bluetoothSetPower(Boolean(input.on)));
+      return;
+    }
+    if (pathname === '/api/network/bluetooth/pair') {
+      if (!wantMethod(req, res, 'POST')) return;
+      const input = await body(req);
+      sendJson(res, 200, await bluetoothPair(input.address));
+      return;
+    }
+    if (pathname === '/api/network/bluetooth/connect') {
+      if (!wantMethod(req, res, 'POST')) return;
+      const input = await body(req);
+      sendJson(res, 200, await bluetoothConnect(input.address));
+      return;
+    }
+    if (pathname === '/api/network/bluetooth/disconnect') {
+      if (!wantMethod(req, res, 'POST')) return;
+      const input = await body(req);
+      sendJson(res, 200, await bluetoothDisconnect(input.address));
+      return;
+    }
+    if (pathname === '/api/network/bluetooth/forget') {
+      if (!wantMethod(req, res, 'POST')) return;
+      const input = await body(req);
+      sendJson(res, 200, await bluetoothForget(input.address));
+      return;
+    }
+
+    sendJson(res, 404, { error: 'Not found' });
+  } catch (error) {
+    sendNetworkError(res, error);
+  }
+}
+
+async function handleNetworkDiagnostics(req, res, url) {
   if (!wantMethod(req, res, 'GET')) return;
 
   const refresh = url.searchParams.get('refresh') === '1';

@@ -265,7 +265,7 @@ export class AiOverlay extends OrbitElement {
                         <span class="ai-source">Docs · ${this.state.overview.stats.counts.docs.toLocaleString()}</span>
                       </div>` : nothing}
                     ${this.state?.overview?.orbit ? html`
-                      <p style="margin:0 0 8px;opacity:.8;font-size:12px">Bus: ${this.state.overview.orbit.commands} commands · ${this.state.overview.orbit.events} events${this.state.overview.daemon ? ` · orbitd ${this.state.overview.daemon.online ? 'online' : 'offline'}` : ''}</p>
+                      <p style="margin:0 0 8px;opacity:.8;font-size:12px">Bus: ${this.state.overview.orbit.commands} commands · ${this.state.overview.orbit.events} events</p>
                     ` : nothing}
                     ${this.state?.opencode?.sessions?.length ? html`
                       <p style="margin:0 0 8px;opacity:.8;font-size:12px">OpenCode: ${this.state.opencode.sessions[0].id} · ${this.state.opencode.sessions[0].title || 'session'}</p>

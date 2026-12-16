@@ -195,49 +195,6 @@ export async function unlockWithPasskey({ attachment = undefined } = {}) {
 /** Drop the current unlock session. */
 export const lockShell = () => apiPost('/api/auth/logout').catch(() => null);
 
-/** Start a local sensor verification (fprintd through orbitd). */
-export const startFingerprintUnlock = () => apiPost('/api/auth/fingerprint/begin');
-
-/** Poll a sensor verification. */
-export const pollFingerprintUnlock = id => apiPost('/api/auth/fingerprint/poll', { id });
-
-/** Stop a sensor verification and release the device. */
-export const cancelFingerprintUnlock = id =>
-  apiPost('/api/auth/fingerprint/cancel', { id }).catch(() => null);
-
-/**
- * Verify a finger and start an unlock session.
- *
- * Polling is deliberate: the sensor prompt is a long-lived operation owned by
- * orbitd, while the HTTP request can return as soon as the match lands.
- * @param {{timeoutMs?: number, signal?: AbortSignal}} [options]
- */
-export async function unlockWithFingerprint({ timeoutMs = 45_000, signal } = {}) {
-  const { id } = await startFingerprintUnlock();
-  const onAbort = () => {
-    cancelFingerprintUnlock(id);
-  };
-  if (signal) {
-    if (signal.aborted) {
-      onAbort();
-      throw new Error('The fingerprint prompt was cancelled.');
-    }
-    signal.addEventListener('abort', onAbort, { once: true });
-  }
-  try {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (signal?.aborted) throw new Error('The fingerprint prompt was cancelled.');
-      const result = await pollFingerprintUnlock(id);
-      if (result?.status === 'ok') return result;
-      await new Promise(resolve => setTimeout(resolve, 600));
-    }
-    throw new Error('The fingerprint sensor timed out. Try again.');
-  } finally {
-    signal?.removeEventListener?.('abort', onAbort);
-  }
-}
-
 /** Turn the passkey requirement on or off. */
 export const setLockPolicy = requireUnlock => apiPost('/api/auth/policy', { requireUnlock });
 

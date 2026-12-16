@@ -1,5 +1,6 @@
 import './lib/icons.js';
 import { registerOfflineShell } from './lib/offline.js';
+import { startReach } from './lib/reach.js';
 import { loadManifestTheme } from './theme.js';
 
 const host = document.getElementById('root');
@@ -13,5 +14,13 @@ if (host) {
     // After the import graph is on screen, let the worker cache exactly what
     // this visit fetched so the next boot can work without the bridge.
     registerOfflineShell();
+    startReach();
+
+    // A push notification click opens `/?call=1`; give the shell a beat to
+    // mount, then land on People so the queued call is visible.
+    if (new URLSearchParams(location.search).has('call')) {
+      const shell = host.firstElementChild;
+      setTimeout(() => shell?.launch?.('people'), 800);
+    }
   });
 }

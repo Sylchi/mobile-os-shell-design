@@ -3,6 +3,8 @@
  * shape, headers and query-string handling in one place so each feature file
  * only declares its endpoints.
  */
+import { isStaticMode } from './runtime.js';
+import { handleStaticRequest } from './static-api.js';
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = undefined, body = null } = {}) {
@@ -15,6 +17,25 @@ export class ApiError extends Error {
 }
 
 export async function requestJson(path, { method = 'GET', body, headers, ...options } = {}) {
+  if (isStaticMode()) {
+    let payload = body;
+    if (typeof body === 'string') {
+      try {
+        payload = JSON.parse(body);
+      } catch {
+        payload = body;
+      }
+    }
+    try {
+      return await handleStaticRequest(path, { method, body: payload });
+    } catch (error) {
+      throw new ApiError(error?.message ?? 'The static site could not complete the request', {
+        status: Number.isFinite(error?.status) ? error.status : 503,
+        code: error?.code,
+        body: null,
+      });
+    }
+  }
   const response = await fetch(path, {
     method,
     ...options,

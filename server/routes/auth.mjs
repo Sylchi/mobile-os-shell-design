@@ -10,15 +10,12 @@ import {
   authStatus,
   beginLogin,
   beginRegistration,
-  cancelFingerprintUnlock,
   destroySession,
-  finishFingerprintUnlock,
   finishLogin,
   finishRegistration,
   removeCredential,
   SESSION_COOKIE,
   setAuthPolicy,
-  startFingerprintUnlock,
 } from '../../lib/auth.server.js';
 
 /** Human message for a thrown error, without stack traces. */
@@ -34,10 +31,6 @@ function statusOf(code) {
     case 'NOT_CONFIGURED':
     case 'UNKNOWN_CREDENTIAL':
       return 404;
-    case 'FINGERPRINT_UNAVAILABLE':
-      return 503;
-    case 'FINGERPRINT_NOT_ENROLLED':
-      return 409;
     case 'NO_CREDENTIALS':
       return 409;
     case 'RP_ID_IP':
@@ -106,36 +99,6 @@ export async function handleAuth(req, res, url, pathname) {
         },
         { 'set-cookie': result.cookie },
       );
-      return;
-    }
-
-    if (pathname === '/api/auth/fingerprint/begin') {
-      if (!wantMethod(req, res, 'POST')) return;
-      sendJson(res, 200, await startFingerprintUnlock(req));
-      return;
-    }
-
-    if (pathname === '/api/auth/fingerprint/poll') {
-      if (!wantMethod(req, res, 'POST')) return;
-      const body = await readJson(req).catch(() => ({}));
-      const result = await finishFingerprintUnlock(req, body?.id);
-      if (result.status === 'ok') {
-        sendJson(
-          res,
-          200,
-          { status: 'ok', method: result.method, label: result.label, userVerified: result.userVerified },
-          { 'set-cookie': result.cookie },
-        );
-      } else {
-        sendJson(res, 200, { status: 'pending' });
-      }
-      return;
-    }
-
-    if (pathname === '/api/auth/fingerprint/cancel') {
-      if (!wantMethod(req, res, 'POST')) return;
-      const body = await readJson(req).catch(() => ({}));
-      sendJson(res, 200, await cancelFingerprintUnlock(body?.id));
       return;
     }
 

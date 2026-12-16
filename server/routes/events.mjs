@@ -15,7 +15,6 @@ import {
   serializeCommandEvent,
 } from '../../lib/commands.server.js';
 import { getState, listState, setState } from '../../lib/state.server.js';
-import { readLatestDeviceState } from '../../lib/device.server.js';
 import { invalidateThreadCaches } from '../../lib/data/inbox.server.js';
 import { invalidateStatsCache } from '../../lib/data/overview.server.js';
 import { invalidatePhotoCountCache } from '../../lib/data/library.server.js';
@@ -28,6 +27,8 @@ const DATA_COLLECTIONS = [
   'secrets',
   'cookies',
   'os_outbox',
+  'entities',
+  'entity_messages',
 ];
 if (globalThis.process?.env?.WATCH_WIKI === '1') DATA_COLLECTIONS.push('wiki_articles');
 
@@ -159,8 +160,7 @@ export async function handleEventStream(req, res, url) {
   };
 
   try {
-    const device = await readLatestDeviceState().catch(() => null);
-    write('hello', { now: new Date().toISOString(), device });
+    write('hello', { now: new Date().toISOString() });
 
     changeStream = db
       .collection(COLLECTIONS.events)
@@ -203,7 +203,7 @@ export async function handleEventStream(req, res, url) {
             service: change.fullDocument?.service ?? null,
             at: new Date().toISOString(),
           });
-          if (['google_items', 'facebook_messages', 'facebook_threads', 'os_outbox'].includes(collection)) {
+          if (['google_items', 'facebook_messages', 'facebook_threads', 'os_outbox', 'entities', 'entity_messages'].includes(collection)) {
             invalidateThreadCaches();
             invalidateStatsCache();
             if (change.fullDocument?.service === 'photos') invalidatePhotoCountCache();

@@ -202,33 +202,30 @@ one server. There is no separate serving layer.
 
 ### Processes
 
-Nomad (official Arch package, `raw_exec` driver) owns the application workers;
-systemd owns the host services (`mongod`, `nomad.service`). Job specs live in
-`../deploy/jobs/` and do not use containers. The GitHub pair are separate jobs:
+There is no Nomad or container supervisor: `mongod` and the single Orbit Node
+server are started by systemd (or the kiosk launcher), and ingestion workers
+are plain Node scripts started on demand. The GitHub pipeline runs one-shot in
+either mode:
 
-| Job | Mode | Responsibility |
-| --- | --- | --- |
-| `github-discover` | `discover` | Seed top-starred repos, backfill metadata, advance the ID cursor |
-| `github-fetch` | `fetch` | Download trees + contents, most-starred first, small batches |
+| Mode | Responsibility |
+| --- | --- |
+| `discover` | Seed top-starred repos, backfill metadata, advance the ID cursor |
+| `fetch` | Download trees + contents, most-starred first, small batches |
 
-Splitting them means a 20-minute fetch of a huge repository never blocks
-discovery, and a Nomad restart loses at most the repos currently in flight.
-Fetched packs live only in the process; completed objects are persisted in
-Mongo.
+Splitting the modes means a 20-minute fetch of a huge repository never blocks
+discovery. Fetched packs live only in the process; completed objects are
+persisted in Mongo.
 
 From the repository root:
 
 ```bash
-nomad job run -detach deploy/jobs/github-discover.nomad.hcl
-nomad job run -detach deploy/jobs/github-fetch.nomad.hcl
-nomad job status github-discover
-nomad alloc logs <alloc-id> github-discover
+GITHUB_ONCE=1 GITHUB_MODE=discover node github-runner.js
+GITHUB_ONCE=1 GITHUB_MODE=fetch node github-runner.js
 ```
 
-The other workers (`orbit-server`, `journal-forward`, `world-wiki`,
-`world-gmail`, `google-sync`) use the same pattern. `world-wiki` and
-`world-gmail` are opt-in CPU-heavy enrichment passes; the root `README.md`
-covers Nomad setup, which jobs are always on, and service ownership.
+The other workers (`journal-forward.mjs`, `wiki-index.js`, `google-runner.js`)
+run the same way. The direction is to move ingestion into browser workers
+(postMessage + CDP) with config/code in IndexedDB; see the root `README.md`.
 
 ## Google Drive content
 

@@ -3,8 +3,13 @@
  * lightweight notifications when personal-data collections change.
  */
 import { apiPost } from './api-client.js';
+import { isStaticMode } from './runtime.js';
 
 export function connectBus(handlers = {}) {
+  if (isStaticMode()) {
+    handlers.onStatus?.(false);
+    return () => undefined;
+  }
   if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
     return () => undefined;
   }

@@ -3,24 +3,38 @@ import { icon } from './lib/icon.js';
 import { formatBytes } from './lib/format.js';
 import {
   accent,
+  allowNotifications,
+  clockAlarms,
   navMode,
+  reduceMotion,
+  screenTimeout,
+  setToggleValue,
+  showLockNotifications,
   themeLight,
   toggles,
-  toggleBluetooth,
-  setToggleValue,
   wallpaper,
 } from './stores/settings.js';
 import {
   applyBrightness,
+  bluetoothState,
   brightness,
+  connectBluetoothDevice,
+  connectWifi,
+  disconnectBluetoothDevice,
+  disconnectWifi,
+  forgetBluetooth,
+  loadBluetooth,
+  loadWifi,
+  pairBluetooth,
+  scanBluetooth,
   scanWifi,
+  setBluetoothPower,
+  setWifiPower,
   stats,
   systemInfo,
-  wifiNetworks,
-  wifiScanning,
+  wifiState,
 } from './stores/device.js';
 import { renderHeader, renderSearchField } from './apps/shared.js';
-import './apps/containers.js';
 import './apps/functions.js';
 import './apps/local-mirror.js';
 import {
@@ -30,10 +44,8 @@ import {
   registerPasskey,
   removePasskey,
   setLockPolicy,
-  unlockWithFingerprint,
   webAuthnSupported,
 } from './lib/auth.js';
-import { fetchHardware } from './lib/system-client.js';
 
 /* ------------------------------------------------------------- calculator */
 
@@ -141,6 +153,7 @@ export class ClockApp extends OrbitElement {
 
   onConnected() {
     this.#ticker = window.setInterval(() => this.tick(), 100);
+    this.subscribeStore(clockAlarms);
     this.onCleanup(() => window.clearInterval(this.#ticker));
   }
 
@@ -190,11 +203,16 @@ export class ClockApp extends OrbitElement {
                   ${this.clockTime.split(' ')[0]}<span>${this.clockTime.split(' ')[1] ?? ''}</span>
                 </div>
                 <div class="section-label">ALARMS</div>
-                ${[['6:30', 'Weekdays', true], ['8:00', 'Sat, Sun', false], ['9:00', 'Every day', true]].map(
-                  ([time, days, on]) => html`
+                ${clockAlarms.get().map(
+                  (alarm, index) => html`
                     <div class="alarm-row">
-                      <div><b>${time}</b><small>${days}</small></div>
-                      <button class=${`toggle ${on ? 'on' : ''}`} @click=${event => event.currentTarget.classList.toggle('on')}><i></i></button>
+                      <div><b>${alarm.time}</b><small>${alarm.days}</small></div>
+                      <button
+                        class=${`toggle ${alarm.on ? 'on' : ''}`}
+                        aria-label=${`${alarm.time} alarm`}
+                        aria-pressed=${alarm.on ? 'true' : 'false'}
+                        @click=${() => clockAlarms.set(clockAlarms.get().map((item, i) => (i === index ? { ...item, on: !item.on } : item)))}
+                      ><i></i></button>
                     </div>
                   `,
                 )}
@@ -318,19 +336,16 @@ export class MusicApp extends OrbitElement {
 /* ---------------------------------------------------------------- settings */
 
 const sections = [
-  ['Network & internet', 'Wi-Fi, mobile, data usage', 'wifi'],
-  ['Connected devices', 'Bluetooth, pairing', 'bluetooth'],
-  ['Display & brightness', 'Dark theme, sleep, text size', 'sun'],
+  ['Network & internet', 'Wi-Fi, airplane mode', 'wifi'],
+  ['Connected devices', 'Pair and connect Bluetooth', 'bluetooth'],
+  ['Display & brightness', 'Dark theme and brightness', 'sun'],
   ['Wallpaper & style', 'Colors, icons, home screen', 'image'],
-  ['Sound & vibration', 'Volume, haptics, ringtones', 'volume'],
-  ['Notifications', 'App alerts, lock screen', 'activity'],
-  ['Battery', 'About 1 day left', 'battery'],
+  ['Notifications', 'Alerts, do not disturb, lock screen', 'activity'],
+  ['Battery', 'Power source and charge', 'battery'],
   ['Storage', 'Local MongoDB data', 'files'],
-  ['Services', 'Containers, runtimes', 'server'],
-  ['Apps', 'Recent apps, default apps', 'layout-grid'],
-  ['Privacy & security', 'Permissions, screen lock', 'shield'],
-  ['Accessibility', 'Display, interaction, audio', 'help-circle'],
-  ['About device', 'Orbit One · OS 0.5', 'info-circle'],
+  ['Privacy & security', 'Passkeys and screen lock', 'shield'],
+  ['Accessibility', 'Navigation and motion', 'help-circle'],
+  ['About device', 'Host, OS version and runtime', 'info-circle'],
 ];
 
 export class SettingsApp extends OrbitElement {
@@ -340,15 +355,18 @@ export class SettingsApp extends OrbitElement {
   view = '';
   wallpapers = [];
   auth = null;
-  hardware = null;
   platformAuth = false;
   securityLoading = false;
   securityBusy = false;
   securityMessage = '';
   securityError = '';
-  fingerprintTest = '';
+  wifiTarget = '';
+  wifiPassword = '';
+  networkMessage = '';
+  networkError = '';
   #loadedWallpapers = false;
   #loadedSecurity = false;
+  #networkView = '';
 
   onConnected() {
     this.subscribeStore(toggles);
@@ -359,9 +377,13 @@ export class SettingsApp extends OrbitElement {
     this.subscribeStore(brightness);
     this.subscribeStore(stats);
     this.subscribeStore(systemInfo);
-    this.subscribeStore(wifiNetworks);
-    this.subscribeStore(wifiScanning);
-    fetch('/wallpapers/index.json')
+    this.subscribeStore(wifiState);
+    this.subscribeStore(bluetoothState);
+    this.subscribeStore(reduceMotion);
+    this.subscribeStore(allowNotifications);
+    this.subscribeStore(showLockNotifications);
+    this.subscribeStore(screenTimeout);
+    fetch(new URL('../wallpapers/index.json', import.meta.url))
       .then(response => response.json())
       .then(list => {
         if (this.#loadedWallpapers) return;
@@ -383,30 +405,40 @@ export class SettingsApp extends OrbitElement {
     this.onBack?.();
   }
 
-  /* ------------------------------------------------------ passkeys / hardware */
+  /* ------------------------------------------------------------- passkeys */
 
   updated() {
     if (this.view.startsWith('Privacy') && !this.#loadedSecurity && !this.securityLoading) {
       this.loadSecurity();
     }
+    if (
+      (this.view.startsWith('Network') || this.view.startsWith('Connected')) &&
+      this.#networkView !== this.view
+    ) {
+      this.#networkView = this.view;
+      this.networkMessage = '';
+      this.networkError = '';
+      this.wifiTarget = '';
+      this.wifiPassword = '';
+      void loadWifi();
+      void loadBluetooth();
+    }
   }
 
   /**
-   * Read the passkey state and the hardware orbitd sees. `refresh` asks the
-   * daemon for a fresh scan instead of using its cached snapshot.
+   * Read the passkey state and whether this browser has a platform
+   * authenticator.
    */
-  async loadSecurity(refresh = false) {
+  async loadSecurity() {
     if (this.securityLoading) return;
     this.securityLoading = true;
     this.requestUpdate();
     try {
-      const [auth, hardware, platform] = await Promise.all([
+      const [auth, platform] = await Promise.all([
         getAuthStatus().catch(() => null),
-        fetchHardware({ refresh }).catch(() => null),
         platformAuthenticatorAvailable().catch(() => false),
       ]);
       this.auth = auth;
-      this.hardware = hardware;
       this.platformAuth = platform;
       this.#loadedSecurity = true;
     } finally {
@@ -474,48 +506,12 @@ export class SettingsApp extends OrbitElement {
     }
   }
 
-  /** Run one local sensor verification so the user can check the wiring. */
-  async testFingerprint() {
-    if (this.securityBusy) return;
-    this.securityBusy = true;
-    this.fingerprintTest = 'Touch the sensor…';
-    this.securityError = '';
-    this.requestUpdate();
-    try {
-      await unlockWithFingerprint({ timeoutMs: 30_000 });
-      this.fingerprintTest = 'Fingerprint matched.';
-      window.dispatchEvent(new CustomEvent('orbit-auth-changed'));
-      await this.loadSecurity();
-    } catch (error) {
-      this.fingerprintTest = '';
-      this.securityError = error?.message || 'The fingerprint did not match.';
-    } finally {
-      this.securityBusy = false;
-      this.requestUpdate();
-    }
-  }
-
   renderSecurity() {
     const auth = this.auth;
-    const hardware = this.hardware;
-    const summary = hardware?.summary ?? null;
-    const tpm = hardware?.tpm;
-    const keys = hardware?.securityKeys ?? [];
-    const fingerprint = hardware?.fingerprint ?? [];
-    const hidraw = (hardware?.hidraw ?? []).filter(item => item.kind !== 'hid');
     const credentials = auth?.credentials ?? [];
-    const sensor = auth?.fingerprint ?? null;
-    const sensorReady = Boolean(sensor?.available && sensor?.enrolled?.length);
     const supported = webAuthnSupported();
     const error = this.securityError;
     const message = this.securityMessage;
-
-    const hardwareRow = (label, detail, online) => html`
-      <div class="security-row">
-        <span>${label}<small>${detail}</small></span>
-        <span class=${`security-badge ${online ? '' : 'off'}`}>${online ? 'Detected' : 'Not found'}</span>
-      </div>
-    `;
 
     return html`
       <div class="security-section">
@@ -523,7 +519,7 @@ export class SettingsApp extends OrbitElement {
         <div class="security-card">
           <p>
             ${supported
-              ? 'Unlock the shell with a fingerprint reader, face unlock, a YubiKey or any FIDO2 security key. The browser signs a challenge; the server verifies it locally.'
+              ? 'Unlock the shell with a platform passkey (fingerprint, face or device PIN) or a FIDO2 security key. The browser signs a challenge; the server verifies it locally.'
               : 'This browser does not expose WebAuthn, so passkeys cannot be enrolled here.'}
           </p>
           <div class="security-actions">
@@ -539,37 +535,9 @@ export class SettingsApp extends OrbitElement {
           </div>
           <p class="security-note">
             ${this.platformAuth
-              ? 'A platform authenticator is available: the built-in fingerprint or face sensor, backed by the TPM where the OS provides one.'
-              : 'No platform authenticator is available in this browser. A USB security key or fingerprint key still works.'}
+              ? 'A platform authenticator is available in this browser and is backed by the device hardware where the OS provides it.'
+              : 'No platform authenticator is available in this browser. A USB security key still works.'}
           </p>
-          <div class="security-row">
-            <span>Local fingerprint sensor
-              <small>${sensor?.available
-                ? `${sensor.name || 'fprintd device'}${sensor.username ? ` · ${sensor.username}` : ''} · ${sensor.enrolled.length} finger${sensor.enrolled.length === 1 ? '' : 's'} enrolled`
-                : 'fprintd is not reachable from orbitd'}</small>
-            </span>
-            <span class=${`security-badge ${sensorReady ? '' : 'off'}`}>
-              ${sensorReady ? 'Ready' : sensor?.available ? 'Not enrolled' : 'Unavailable'}
-            </span>
-          </div>
-          ${sensorReady
-            ? html`
-                <div class="security-actions">
-                  <button ?disabled=${this.securityBusy} @click=${() => this.testFingerprint()}>
-                    ${this.fingerprintTest || 'Test sensor'}
-                  </button>
-                </div>
-                <p class="security-note">
-                  A match creates the same unlock session as a passkey. fprintd does the matching
-                  on the sensor; orbitd speaks D-Bus directly, with no helper binary.
-                </p>
-              `
-            : html`
-                <p class="security-note">
-                  Enroll a finger once in the OS with <code>fprintd-enroll</code>. Until then the
-                  sensor cannot be used for unlock.
-                </p>
-              `}
           ${error ? html`<p class="security-note" style="color:#f0b4b8">${error}</p>` : nothing}
           ${message && !error ? html`<p class="security-note" style="color:var(--accent)">${message}</p>` : nothing}
         </div>
@@ -580,17 +548,17 @@ export class SettingsApp extends OrbitElement {
         <div class="security-card">
           <div class="security-row">
             <span>Ask for a passkey when the shell starts
-              <small>${credentials.length} credential${credentials.length === 1 ? '' : 's'}${sensorReady ? ' · fingerprint enrolled' : ''}</small>
+              <small>${credentials.length} credential${credentials.length === 1 ? '' : 's'}</small>
             </span>
             <button
               class=${`toggle ${auth?.requireUnlock ? 'on' : ''}`}
-              ?disabled=${this.securityBusy || (!credentials.length && !sensorReady)}
+              ?disabled=${this.securityBusy || !credentials.length}
               @click=${() => this.toggleLock(!auth?.requireUnlock)}
-              aria-label="Require a passkey or fingerprint"
+              aria-label="Require a passkey"
             ><i></i></button>
           </div>
           ${credentials.length === 0
-            ? html`<p class="security-empty">No passkeys yet.${sensorReady ? ' Fingerprint unlock is ready to use.' : ' Add one above to enable the lock.'}</p>`
+            ? html`<p class="security-empty">No passkeys yet. Add one above to enable the lock.</p>`
             : credentials.map(
                 credential => html`
                   <div class="security-row">
@@ -599,48 +567,6 @@ export class SettingsApp extends OrbitElement {
                   </div>
                 `,
               )}
-        </div>
-      </div>
-
-      <div class="security-section">
-        <div class="security-heading">${icon('cpu', 14)} Hardware</div>
-        <div class="security-card">
-          ${hardwareRow(
-            'TPM 2.0',
-            tpm?.present ? (tpm.devices?.[0]?.description || tpm.devices?.[0]?.version || 'Trusted Platform Module') : 'Bind the platform authenticator to this machine',
-            Boolean(tpm?.present),
-          )}
-          ${hardwareRow(
-            'Security keys',
-            keys.length || hidraw.length
-              ? [...keys.map(item => item.name || `${item.vendor}:${item.product}`), ...hidraw.map(item => item.name || item.device)].join(', ')
-              : 'YubiKey, FIDO2 key or fingerprint key',
-            Boolean(keys.length || hidraw.length),
-          )}
-          ${hardwareRow(
-            'Fingerprint reader',
-            fingerprint.length ? fingerprint.map(item => item.name || `${item.vendor}:${item.product}`).join(', ') : 'On-chip matcher or platform sensor',
-            Boolean(fingerprint.length || this.platformAuth),
-          )}
-          ${hardwareRow(
-            'Docker socket',
-            hardware?.docker?.socket ?? '/var/run/docker.sock',
-            Boolean(hardware?.docker?.exists && hardware?.docker?.readWrite),
-          )}
-          <p class="security-note">
-            ${hardware
-              ? `Read by ${hardware.collectedBy ?? 'orbitd'}${hardware.at ? ` at ${new Date(hardware.at).toLocaleTimeString()}` : ''}. Mount the hardware override to expose /dev/hidraw*, /dev/tpm* and serial readers to orbitd.`
-              : 'Hardware inventory is unavailable. Is orbitd running?'}
-          </p>
-          <div class="security-actions">
-            <button ?disabled=${this.securityLoading} @click=${() => this.loadSecurity(true)}>
-              ${this.securityLoading ? 'Scanning…' : 'Scan hardware'}
-            </button>
-          </div>
-          <p class="security-note">
-            WebAuthn does not need any of these mounts: the browser on the host talks to the sensor or key directly.
-            ${summary?.docker ? ' Docker runs through orbitd, so the web server never touches the socket.' : ''}
-          </p>
         </div>
       </div>
     `;
@@ -659,12 +585,367 @@ export class SettingsApp extends OrbitElement {
     `;
   }
 
-  settingToggle(label, on, onClick) {
+  settingToggle(label, on, onClick, { detail = '', status = '', busy = false, disabled = false } = {}) {
     return html`
-      <div class="setting-line">
-        <span>${label}</span>
-        <button class=${`toggle ${on ? 'on' : ''}`} @click=${onClick}><i></i></button>
+      <div class="setting-line ${detail ? 'setting-line-stack' : ''}">
+        <span class="setting-copy">
+          <b>${label}</b>
+          ${detail ? html`<small>${detail}</small>` : nothing}
+        </span>
+        <span class="setting-control">
+          ${status ? html`<small class="setting-status">${status}</small>` : nothing}
+          <button
+            class=${`toggle ${on ? 'on' : ''}`}
+            ?disabled=${disabled || busy}
+            aria-pressed=${on ? 'true' : 'false'}
+            aria-label=${label}
+            @click=${onClick}
+          ><i></i></button>
+        </span>
       </div>
+    `;
+  }
+
+  async changeWifiPower(on) {
+    this.networkMessage = '';
+    this.networkError = '';
+    const result = await setWifiPower(on);
+    if (!result.ok) this.networkError = result.error || 'Could not change the Wi-Fi radio.';
+    this.requestUpdate();
+  }
+
+  async changeBluetoothPower(on) {
+    this.networkMessage = '';
+    this.networkError = '';
+    const result = await setBluetoothPower(on);
+    if (!result.ok) this.networkError = result.error || 'Could not change the Bluetooth radio.';
+    this.requestUpdate();
+  }
+
+  async toggleAirplaneMode() {
+    const next = !toggles.get()['Airplane mode'];
+    setToggleValue('Airplane mode', next);
+    this.networkMessage = next
+      ? 'Airplane mode on: Wi-Fi and Bluetooth are off.'
+      : 'Airplane mode off: Wi-Fi and Bluetooth can be used again.';
+    this.networkError = '';
+    await Promise.all([setWifiPower(!next), setBluetoothPower(!next)]);
+    this.requestUpdate();
+  }
+
+  async runWifiScan() {
+    this.networkError = '';
+    await scanWifi();
+    this.requestUpdate();
+  }
+
+  async joinNetwork(network, { secure = network.secure } = {}) {
+    if (secure && this.wifiTarget !== network.ssid) {
+      // First tap reveals the passphrase field for secured networks.
+      this.wifiTarget = network.ssid;
+      this.wifiPassword = '';
+      this.networkError = '';
+      this.requestUpdate();
+      return;
+    }
+    this.networkError = '';
+    this.networkMessage = `Joining ${network.ssid}…`;
+    this.requestUpdate();
+    const result = await connectWifi(network.ssid, secure ? this.wifiPassword : undefined);
+    if (result.ok) {
+      this.wifiTarget = '';
+      this.wifiPassword = '';
+      this.networkMessage = `Connected to ${network.ssid}.`;
+    } else {
+      this.networkMessage = '';
+      this.networkError = result.error || `Could not join ${network.ssid}.`;
+    }
+    this.requestUpdate();
+  }
+
+  async leaveNetwork() {
+    this.networkError = '';
+    this.networkMessage = '';
+    const result = await disconnectWifi();
+    if (!result.ok) this.networkError = result.error || 'Could not disconnect.';
+    else this.networkMessage = 'Disconnected from the Wi-Fi network.';
+    this.requestUpdate();
+  }
+
+  async runBluetoothScan() {
+    this.networkError = '';
+    await scanBluetooth();
+    this.requestUpdate();
+  }
+
+  async pairDevice(device) {
+    this.networkError = '';
+    this.networkMessage = `Pairing ${device.name || device.address}…`;
+    this.requestUpdate();
+    const result = await pairBluetooth(device.address);
+    if (result.ok) this.networkMessage = `${device.name || device.address} is paired.`;
+    else {
+      this.networkMessage = '';
+      this.networkError = result.error || `Could not pair ${device.name || device.address}.`;
+    }
+    this.requestUpdate();
+  }
+
+  async toggleDeviceConnection(device) {
+    this.networkError = '';
+    this.networkMessage = '';
+    const result = device.connected
+      ? await disconnectBluetoothDevice(device.address)
+      : await connectBluetoothDevice(device.address);
+    if (!result.ok) {
+      this.networkError = result.error || 'The device state could not be changed.';
+    } else {
+      this.networkMessage = device.connected
+        ? `${device.name || device.address} disconnected.`
+        : `${device.name || device.address} connected.`;
+    }
+    this.requestUpdate();
+  }
+
+  async removeDevice(device) {
+    this.networkError = '';
+    this.networkMessage = '';
+    const result = await forgetBluetooth(device.address);
+    if (!result.ok) this.networkError = result.error || 'Could not unpair the device.';
+    else this.networkMessage = `${device.name || device.address} removed.`;
+    this.requestUpdate();
+  }
+
+  renderNetworkPanel() {
+    const wifi = wifiState.get();
+    const busy = Boolean(wifi.busy);
+    const connected = wifi.connected;
+    const networks = wifi.networks ?? [];
+    const airplane = Boolean(toggles.get()['Airplane mode']);
+
+    return html`
+      <div class="setting-card">
+        ${this.settingToggle(
+          'Wi-Fi',
+          wifi.powered,
+          () => this.changeWifiPower(!wifi.powered),
+          {
+            detail: 'Join wireless networks. Turning this off disconnects the current network.',
+            status: wifi.powered
+              ? connected
+                ? `Connected to ${connected.ssid}`
+                : 'On · not connected'
+              : 'Off',
+            busy: busy || wifi.scanning,
+            disabled: !wifi.supported,
+          },
+        )}
+        ${!wifi.supported && wifi.error ? html`<p class="setting-help error">${wifi.error}</p>` : nothing}
+        ${wifi.supported && wifi.error ? html`<p class="setting-help error">${wifi.error}</p>` : nothing}
+        ${connected
+          ? html`
+              <div class="radio-current">
+                <span class="radio-badge">${icon('wifi', 17)}</span>
+                <span class="setting-copy">
+                  <b>${connected.ssid}</b>
+                  <small>
+                    ${connected.ipv4 || 'No IPv4 address'} · ${connected.security || 'Unknown security'}${connected.signal != null
+                      ? ` · ${connected.signal}% signal`
+                      : ''}
+                  </small>
+                </span>
+                <button class="selection-pill" ?disabled=${busy} @click=${() => this.leaveNetwork()}>
+                  ${wifi.busy === 'disconnect' ? 'Leaving…' : 'Disconnect'}
+                </button>
+              </div>
+            `
+          : nothing}
+      </div>
+
+      ${this.settingToggle('Airplane mode', airplane, () => this.toggleAirplaneMode(), {
+        detail: 'Turns off both Wi-Fi and Bluetooth radios in one switch.',
+        status: airplane ? 'Radios off' : 'Radios available',
+        busy: Boolean(wifi.busy || bluetoothState.get().busy),
+      })}
+
+      <div class="setting-line setting-line-stack">
+        <span class="setting-copy">
+          <b>Mobile data</b>
+          <small>No cellular modem is installed on this device, so there is no mobile data radio to switch.</small>
+        </span>
+        <span class="setting-status">Unavailable</span>
+      </div>
+
+      ${wifi.supported && wifi.powered
+        ? html`
+            <div class="radio-section-head">
+              <span class="setting-copy">
+                <b>Nearby networks</b>
+                <small>${networks.length ? `${networks.length} network${networks.length === 1 ? '' : 's'} found` : 'Scan to look for networks'}</small>
+              </span>
+              <button class="selection-pill" ?disabled=${busy || wifi.scanning} @click=${() => this.runWifiScan()}>
+                ${wifi.scanning ? 'Scanning…' : 'Scan'}
+              </button>
+            </div>
+            <div class="setting-card radio-list">
+              ${networks.length
+                ? networks.map(network => {
+                    const isBusy = wifi.busy === network.ssid;
+                    const prompting = this.wifiTarget === network.ssid;
+                    return html`
+                      <div class=${`radio-row ${network.connected ? 'connected' : ''}`}>
+                        <span class="radio-badge">${icon(network.secure ? 'lock' : 'wifi', 16)}</span>
+                        <span class="setting-copy">
+                          <b>${network.ssid}</b>
+                          <small>
+                            ${network.security}${network.signal != null ? ` · ${network.signal}% signal` : ''}${network.known ? ' · saved' : ''}
+                          </small>
+                        </span>
+                        ${network.connected
+                          ? html`<span class="radio-state">${icon('check', 14)} Connected</span>`
+                          : prompting
+                            ? nothing
+                            : html`
+                                <button
+                                  class="selection-pill"
+                                  ?disabled=${busy}
+                                  @click=${() => this.joinNetwork(network)}
+                                >
+                                  ${isBusy ? 'Joining…' : 'Connect'}
+                                </button>
+                              `}
+                        ${prompting && !network.connected
+                          ? html`
+                              <form
+                                class="radio-join"
+                                @submit=${event => {
+                                  event.preventDefault();
+                                  void this.joinNetwork(network);
+                                }}
+                              >
+                                <label>
+                                  <span>Password for ${network.ssid}</span>
+                                  <input
+                                    type="password"
+                                    autocomplete="current-password"
+                                    placeholder="Enter the network passphrase"
+                                    .value=${this.wifiPassword}
+                                    @input=${event => {
+                                      this.wifiPassword = event.target.value;
+                                    }}
+                                  />
+                                </label>
+                                <span class="radio-actions">
+                                  <button
+                                    class="selection-pill"
+                                    type="button"
+                                    ?disabled=${busy}
+                                    @click=${() => {
+                                      this.wifiTarget = '';
+                                      this.wifiPassword = '';
+                                      this.requestUpdate();
+                                    }}
+                                  >Cancel</button>
+                                  <button class="selection-pill primary" type="submit" ?disabled=${busy}>
+                                    ${isBusy ? 'Joining…' : 'Join network'}
+                                  </button>
+                                </span>
+                              </form>
+                            `
+                          : nothing}
+                      </div>
+                    `;
+                  })
+                : html`<p class="setting-help">No networks found yet. Make sure Wi-Fi is on, then tap Scan.</p>`}
+            </div>
+          `
+        : nothing}
+    `;
+  }
+
+  renderBluetoothPanel() {
+    const bt = bluetoothState.get();
+    const busy = Boolean(bt.busy);
+    const paired = (bt.devices ?? []).filter(device => device.paired || device.connected);
+    const nearby = (bt.devices ?? []).filter(device => !device.paired && !device.connected);
+    const connected = paired.find(device => device.connected);
+    const deviceRow = device => {
+      const isBusy = bt.busy === device.address;
+      const pairedDevice = device.paired || device.connected;
+      return html`
+        <div class="radio-row">
+          <span class="radio-badge">${icon(device.icon || 'bluetooth', 16)}</span>
+          <span class="setting-copy">
+            <b>${device.name || device.address}</b>
+            <small>${device.address}${device.connected ? ' · connected' : device.paired ? ' · paired' : ' · available'}</small>
+          </span>
+          <span class="radio-actions">
+            ${pairedDevice
+              ? html`
+                  <button class="selection-pill" ?disabled=${busy} @click=${() => this.toggleDeviceConnection(device)}>
+                    ${isBusy ? 'Working…' : device.connected ? 'Disconnect' : 'Connect'}
+                  </button>
+                  <button class="selection-pill danger" ?disabled=${busy} @click=${() => this.removeDevice(device)}>Unpair</button>
+                `
+              : html`
+                  <button class="selection-pill" ?disabled=${busy} @click=${() => this.pairDevice(device)}>
+                    ${isBusy ? 'Pairing…' : 'Pair'}
+                  </button>
+                `}
+          </span>
+        </div>
+      `;
+    };
+
+    return html`
+      <div class="setting-card">
+        ${this.settingToggle(
+          'Bluetooth',
+          bt.powered,
+          () => this.changeBluetoothPower(!bt.powered),
+          {
+            detail: 'Pair and connect keyboards, headphones, phones and other Bluetooth devices.',
+            status: bt.powered
+              ? connected
+                ? `Connected to ${connected.name}`
+                : paired.length
+                  ? `${paired.length} paired device${paired.length === 1 ? '' : 's'}`
+                  : 'On · no paired devices'
+              : 'Off',
+            busy: busy || bt.scanning,
+            disabled: !bt.supported,
+          },
+        )}
+        ${!bt.supported && bt.error ? html`<p class="setting-help error">${bt.error}</p>` : nothing}
+        ${bt.supported && bt.powered && bt.error ? html`<p class="setting-help error">${bt.error}</p>` : nothing}
+        ${bt.adapter && bt.powered
+          ? html`<p class="setting-help">Adapter: ${bt.adapter.alias || bt.adapter.name || bt.adapter.address} · ${bt.adapter.address}</p>`
+          : nothing}
+      </div>
+      ${bt.supported && bt.powered
+        ? html`
+            <div class="radio-section-head">
+              <span class="setting-copy">
+                <b>Bluetooth devices</b>
+                <small>Paired devices stay bonded; discovered devices can be paired here.</small>
+              </span>
+              <button class="selection-pill" ?disabled=${busy || bt.scanning} @click=${() => this.runBluetoothScan()}>
+                ${bt.scanning ? 'Searching…' : 'Scan'}
+              </button>
+            </div>
+            <div class="setting-card radio-list">
+              ${paired.length
+                ? html`<div class="radio-group-title">Paired</div>${paired.map(deviceRow)}`
+                : nothing}
+              ${nearby.length
+                ? html`<div class="radio-group-title">Available nearby</div>${nearby.map(deviceRow)}`
+                : nothing}
+              ${!paired.length && !nearby.length
+                ? html`<p class="setting-help">No Bluetooth devices found. Tap Scan to search for nearby devices.</p>`
+                : nothing}
+            </div>
+          `
+        : nothing}
     `;
   }
 
@@ -674,11 +955,19 @@ export class SettingsApp extends OrbitElement {
     if (view.startsWith('Display')) {
       return html`
         <div class="setting-card">
-          ${this.settingToggle('Dark theme', toggles.get().Dark ?? true, () => {
-            const next = !(toggles.get().Dark ?? true);
-            setToggleValue('Dark', next);
-            themeLight.set(!next);
-          })}
+          ${this.settingToggle(
+            'Dark theme',
+            toggles.get().Dark ?? true,
+            () => {
+              const next = !(toggles.get().Dark ?? true);
+              setToggleValue('Dark', next);
+              themeLight.set(!next);
+            },
+            {
+              detail: 'Use the dark interface across the shell and apps.',
+              status: toggles.get().Dark ?? true ? 'Dark' : 'Light',
+            },
+          )}
           <div class="setting-line"><span>Brightness</span><span>${brightness.get()}%</span></div>
           <input
             aria-label="Brightness"
@@ -690,15 +979,12 @@ export class SettingsApp extends OrbitElement {
             @input=${event => applyBrightness(Number(event.target.value))}
           />
         </div>
-        ${['Screen timeout', 'Display size and text', 'Refresh rate'].map(label =>
-          this.row({ label, detail: 'Tap to adjust', name: 'adjustments-horizontal', onClick: () => undefined }),
-        )}
       `;
     }
     if (view.startsWith('Wallpaper')) {
       return html`
         <div class="wallpaper-options">
-          <div class="wallpaper-preview" style=${styleMap({ 'background-image': `url("${wallpaper.get() ?? '/orbit-wallpaper.png'}")` })}></div>
+          <div class="wallpaper-preview" style=${styleMap({ 'background-image': `url("${wallpaper.get() ?? './orbit-wallpaper.png'}")` })}></div>
           ${[
             ['Sea glass', '#73b9a2'],
             ['Glacier', '#82a5dc'],
@@ -723,31 +1009,20 @@ export class SettingsApp extends OrbitElement {
               `,
             )}
           </div>
-          <p class="wallpaper-status">Selected · ${wallpaper.get() ?? '/orbit-wallpaper.png'}</p>
+          <p class="wallpaper-status">Selected · ${wallpaper.get() ?? './orbit-wallpaper.png'}</p>
         </div>
       `;
     }
-    if (view.startsWith('Network')) {
+    if (view.startsWith('Network') || view.startsWith('Connected')) {
+      const content = view.startsWith('Network') ? this.renderNetworkPanel() : this.renderBluetoothPanel();
       return html`
-        ${['Wi-Fi', 'Bluetooth', 'Airplane mode', 'Mobile data'].map((label, index) =>
-          this.settingToggle(label, toggles.get()[label] ?? index < 2, () => {
-            if (label === 'Bluetooth') toggleBluetooth();
-            else setToggleValue(label, !(toggles.get()[label] ?? index < 2));
-          }),
-        )}
-        <div class="setting-line">
-          <span>Nearby networks</span>
-          <button class="selection-pill" @click=${() => scanWifi()} ?disabled=${wifiScanning.get()}>
-            ${wifiScanning.get() ? 'Scanning…' : 'Scan'}
-          </button>
-        </div>
-        ${wifiNetworks.get().slice(0, 4).map(
-          network => html`
-            <div class="setting-line">
-              <span>${network.ssid}</span><small>${network.signal}% · ${network.security}</small>
-            </div>
-          `,
-        )}
+        ${this.networkMessage
+          ? html`<p class="setting-feedback" role="status">${this.networkMessage}</p>`
+          : nothing}
+        ${this.networkError
+          ? html`<p class="setting-feedback error" role="alert">${this.networkError}</p>`
+          : nothing}
+        ${content}
       `;
     }
     if (view.startsWith('Storage')) {
@@ -779,36 +1054,122 @@ export class SettingsApp extends OrbitElement {
     if (view.startsWith('Privacy')) {
       return this.renderSecurity();
     }
-    if (view.startsWith('Services')) {
-      return html`<orbit-services-panel></orbit-services-panel>`;
+    if (view.startsWith('Battery')) {
+      const battery = systemInfo.get()?.battery;
+      const rows = [
+        ['Power source', battery?.acPresent ? 'Plugged in' : battery?.present ? 'Battery' : 'Unknown'],
+        ['Charge', battery?.percent != null ? `${battery.percent}%` : 'Not reported by the controller'],
+        ['Status', battery?.status || 'Unknown'],
+        ['Charging', battery?.charging ? 'Yes' : 'No'],
+        ['Telemetry source', battery?.source || 'unavailable'],
+      ];
+      return html`
+        <div class="setting-card">
+          ${rows.map(
+            ([label, value]) => html`<div class="setting-line"><span>${label}</span><small>${value}</small></div>`,
+          )}
+        </div>
+        <p class="local-note">
+          Battery state is read from the host power controller (sysfs or UPower). When the
+          controller does not report a percentage, the shell shows the power source instead of
+          inventing a charge level.
+        </p>
+      `;
+    }
+    if (view.startsWith('About')) {
+      const info = systemInfo.get();
+      const rows = [
+        ['Product', 'Orbit One'],
+        ['OS version', '0.5'],
+        ['Host', info?.host ?? 'Unavailable'],
+        ['Platform', info ? `${info.platform} ${info.release ?? ''}`.trim() : 'Unavailable'],
+        ['Architecture', info?.arch ?? 'Unavailable'],
+        ['Uptime', info?.uptimeSeconds != null ? `${Math.floor(info.uptimeSeconds / 3600)}h ${Math.floor((info.uptimeSeconds % 3600) / 60)}m` : 'Unavailable'],
+        ['Runtime', 'Node.js (server) · Lit 3 (shell)'],
+      ];
+      return html`
+        <div class="setting-card">
+          ${rows.map(
+            ([label, value]) => html`<div class="setting-line"><span>${label}</span><small>${value}</small></div>`,
+          )}
+        </div>
+      `;
     }
     if (view.startsWith('Accessibility')) {
       return html`
         <div class="setting-card">
-          <div class="setting-line">
-            <span>Navigation mode</span>
+          <div class="setting-line setting-line-stack">
+            <span class="setting-copy">
+              <b>Navigation mode</b>
+              <small>Gesture uses edge swipes; 3-button adds Back, Home and Recents keys.</small>
+            </span>
             <select aria-label="Navigation mode" .value=${navMode.get()} @change=${event => navMode.set(event.target.value)}>
               <option value="gesture">Gesture navigation</option>
               <option value="buttons">3-button navigation</option>
             </select>
           </div>
-          <div class="setting-line">
-            <span>Reduce motion</span>
-            <button class="toggle" @click=${event => event.currentTarget.classList.toggle('on')}><i></i></button>
-          </div>
+          ${this.settingToggle(
+            'Reduce motion',
+            reduceMotion.get(),
+            () => reduceMotion.set(!reduceMotion.get()),
+            {
+              detail: 'Stop interface animations and transitions.',
+              status: reduceMotion.get() ? 'Reduced' : 'Standard',
+            },
+          )}
         </div>
       `;
     }
-    return ['Use location', 'Show on lock screen', 'Allow notifications'].map((label, index) =>
-      this.settingToggle(label, index !== 1, event => event.currentTarget.classList.toggle('on')),
-    );
+    return html`
+      <div class="setting-card">
+        ${this.settingToggle(
+          'Allow notifications',
+          allowNotifications.get(),
+          () => allowNotifications.set(!allowNotifications.get()),
+          {
+            detail: 'Show app alerts in the notification shade.',
+            status: allowNotifications.get() ? 'On' : 'Off',
+          },
+        )}
+        ${this.settingToggle(
+          'Show notifications on lock screen',
+          showLockNotifications.get(),
+          () => showLockNotifications.set(!showLockNotifications.get()),
+          {
+            detail: 'Display recent alerts before the device is unlocked.',
+            status: showLockNotifications.get() ? 'On' : 'Off',
+            disabled: !allowNotifications.get(),
+          },
+        )}
+        ${this.settingToggle(
+          'Do not disturb',
+          Boolean(toggles.get()['Do not disturb']),
+          () => setToggleValue('Do not disturb', !toggles.get()['Do not disturb']),
+          {
+            detail: 'Mute the shade and lock screen until this is switched off.',
+            status: toggles.get()['Do not disturb'] ? 'Muted' : 'Alerts on',
+          },
+        )}
+      </div>
+    `;
   }
 
   render() {
     const subtitle = systemInfo.get() ? `${systemInfo.get().host} · ${systemInfo.get().platform}` : 'Orbit One · OS 0.5';
-    const viewDescription = this.view === 'Services'
-      ? 'Containers, runtimes and service health'
-      : `Manage your ${this.view.toLowerCase()} preferences.`;
+    const descriptions = {
+      'Network & internet': 'Choose a Wi-Fi network and control airplane mode.',
+      'Connected devices': 'Pair, connect and remove Bluetooth devices.',
+      'Display & brightness': 'Dark theme and screen brightness.',
+      'Wallpaper & style': 'Choose a wallpaper and accent color.',
+      Notifications: 'Control alerts, do not disturb and lock-screen previews.',
+      Battery: 'Power source and battery charge reported by the host.',
+      Storage: 'What is stored in MongoDB and the local mirror.',
+      Services: 'Containers, runtimes and service health.',
+      'Privacy & security': 'Passkeys and unlock policy.',
+      Accessibility: 'Navigation mode and motion preferences.',
+      'About device': 'Host, runtime and OS version.',
+    };
+    const viewDescription = descriptions[this.view] ?? `Manage your ${this.view.toLowerCase()} preferences.`;
     const needle = this.query.trim().toLowerCase();
     return html`
       <div class="app-page">

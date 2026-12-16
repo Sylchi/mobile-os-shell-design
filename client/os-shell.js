@@ -1,14 +1,18 @@
 import { OrbitElement, html, nothing, define, styleMap, ref } from './lib/element.js';
 import { icon } from './lib/icon.js';
-import { apps, quickItems } from './app-registry.js';
+import { apps, canonicalAppId, quickItems } from './app-registry.js';
 import { APP_TAGS } from './apps/index.js';
 import './ai-overlay.js';
 import {
   accent,
-  bluetoothDevice,
+  allowNotifications,
   hiddenHomeApps,
   homeWidget,
   navMode,
+  reduceMotion,
+  setToggleValue,
+  showHomeLabels,
+  showLockNotifications,
   themeLight,
   toggles,
   toggleQuick,
@@ -16,6 +20,8 @@ import {
 } from './stores/settings.js';
 import {
   applyBrightness,
+  applyVolume,
+  bluetoothState,
   brightness,
   brightnessNote,
   busOnline,
@@ -23,20 +29,24 @@ import {
   dateLabel,
   dismissNotification,
   notifications,
+  setBluetoothPower,
+  setWifiPower,
   startDeviceRuntime,
   systemInfo,
   time,
+  volume,
+  volumeNote,
+  wifiState,
 } from './stores/device.js';
 import {
   getAuthStatus,
   lockShell,
   readAuthHint,
-  unlockWithFingerprint as verifyFingerprint,
   unlockWithPasskey,
 } from './lib/auth.js';
 import { localMirror } from './lib/store.js';
 
-const HOME_DOCK = ['phone', 'photos', 'browser', 'messages'];
+const HOME_DOCK = ['people', 'photos', 'browser', 'settings'];
 const DRAWER_CATEGORIES = ['All apps', 'Categories'];
 const CATEGORY_APPS = ['Communication', 'Productivity', 'Media', 'Utilities'];
 
@@ -58,8 +68,6 @@ export class OsShell extends OrbitElement {
   authError = '';
   authBusy = false;
   unlockMethod = '';
-  gridSize = '4 × 5';
-  labelsOn = true;
 
   #touchStart = null;
   #pointerStart = null;
@@ -82,13 +90,20 @@ export class OsShell extends OrbitElement {
       homeWidget,
       hiddenHomeApps,
       toggles,
-      bluetoothDevice,
+      allowNotifications,
+      reduceMotion,
+      showLockNotifications,
+      showHomeLabels,
+      wifiState,
+      bluetoothState,
       notifications,
       time,
       dateLabel,
       systemInfo,
       brightness,
       brightnessNote,
+      volume,
+      volumeNote,
       busOnline,
       localMirror,
     ]) {
@@ -138,23 +153,21 @@ export class OsShell extends OrbitElement {
   }
 
   /**
-   * Unlock with the local fingerprint sensor, a passkey, or the built-in demo
-   * when nothing is configured yet. A sensor match and a WebAuthn assertion
-   * both end in the same server session.
-   * @param {'fingerprint'|'key'} method
+   * Unlock with a passkey, or the built-in demo when no passkey is enrolled
+   * yet. Both end in the same server session.
+   * @param {'platform'|'cross-platform'} method
    */
-  async unlock(method = 'fingerprint') {
+  async unlock(method = 'platform') {
     if (this.authBusy) return;
-    const sensor = this.auth?.methods?.fingerprint === true;
     const passkeys = this.auth?.methods?.passkey === true || this.auth?.configured === true;
     this.authError = '';
     this.authBusy = true;
     this.biometric = true;
-    this.unlockMethod = method;
+    this.unlockMethod = method === 'cross-platform' ? 'key' : 'passkey';
     this.#authAbort = new AbortController();
     this.requestUpdate();
 
-    if (!sensor && !passkeys) {
+    if (!passkeys) {
       this.#biometricTimer = window.setTimeout(() => {
         this.#biometricTimer = null;
         this.biometric = false;
@@ -167,18 +180,12 @@ export class OsShell extends OrbitElement {
     }
 
     try {
-      if (method === 'fingerprint' && sensor) {
-        await verifyFingerprint({ signal: this.#authAbort.signal, timeoutMs: 60_000 });
-      } else if (passkeys) {
-        await unlockWithPasskey({ attachment: method === 'key' ? 'cross-platform' : 'platform' });
-      } else {
-        await verifyFingerprint({ signal: this.#authAbort.signal, timeoutMs: 60_000 });
-      }
+      await unlockWithPasskey({ attachment: method });
       this.locked = false;
       this.auth = { ...(this.auth ?? {}), unlocked: true };
     } catch (error) {
       if (!/cancelled/i.test(String(error?.message ?? ''))) {
-        this.authError = error?.message || 'The fingerprint could not be verified.';
+        this.authError = error?.message || 'The passkey could not be verified.';
       }
     } finally {
       this.biometric = false;
@@ -189,12 +196,12 @@ export class OsShell extends OrbitElement {
     }
   }
 
-  unlockWithFingerprint() {
-    return this.unlock('fingerprint');
+  unlockWithPasskey() {
+    return this.unlock('platform');
   }
 
   unlockWithSecurityKey() {
-    return this.unlock('key');
+    return this.unlock('cross-platform');
   }
 
   updated() {
@@ -241,6 +248,7 @@ export class OsShell extends OrbitElement {
 
   launch(id) {
     if (this.locked) return;
+    id = canonicalAppId(id);
     this.activeApp = id;
     this.recentAppIds = [id, ...this.recentAppIds.filter(item => item !== id)];
     this.surface = 'home';
@@ -316,7 +324,8 @@ export class OsShell extends OrbitElement {
   }
 
   get batteryLevel() {
-    return systemInfo.get()?.battery?.percent ?? 86;
+    const battery = systemInfo.get()?.battery;
+    return Number.isFinite(battery?.percent) ? battery.percent : null;
   }
 
   /* -------------------------------------------------------------- gestures */
@@ -524,13 +533,17 @@ export class OsShell extends OrbitElement {
           class=${`icon-tile grid place-items-center ${small ? 'size-[52px]' : 'size-[58px]'}`}
           style=${styleMap({ '--app-color': app.color })}
         >${icon(app.icon, small ? 23 : 25)}</span>
-        ${small ? nothing : html`<span class="max-w-full truncate text-[11px] leading-tight text-white/90">${app.label}</span>`}
+        ${small || !showHomeLabels.get() ? nothing : html`<span class="max-w-full truncate text-[11px] leading-tight text-white/90">${app.label}</span>`}
       </button>
     `;
   }
 
   renderStatusBar() {
     const level = this.batteryLevel;
+    const battery = systemInfo.get()?.battery;
+    const wifi = wifiState.get();
+    const bluetooth = bluetoothState.get();
+    const powerLabel = level != null ? `${level}%` : battery?.acPresent ? 'AC' : '—';
     return html`
       <button
         class="status-bar absolute inset-x-0 top-0 z-20 flex h-12 items-center justify-between px-7 text-[12px] font-semibold text-white"
@@ -543,14 +556,81 @@ export class OsShell extends OrbitElement {
       >
         <span class="flex items-center gap-1.5"><span>${time.get()}</span><span class="status-dot"></span></span>
         <span class="flex items-center gap-1.5">
-          ${icon('bluetooth', 13)} ${icon('signal', 15)} ${icon('wifi', 15)}
+          ${bluetooth.powered
+            ? icon('bluetooth', 13)
+            : icon('bluetooth-off', 13, { className: 'status-icon-off' })}
+          ${icon('signal', 15)}
+          ${wifi.powered
+            ? icon('wifi', 15)
+            : icon('wifi-off', 15, { className: 'status-icon-off' })}
           <span class="battery-shell">
-            <span style=${`width:${Math.max(6, Math.min(100, level))}%`}></span>
+            <span
+              style=${`width:${level != null ? Math.max(6, Math.min(100, level)) : 0}%`}
+            ></span>
           </span>
-          <span class="text-[10px]">${level}%</span>
+          <span class="text-[10px]">${powerLabel}</span>
         </span>
       </button>
     `;
+  }
+
+  /** Airplane mode is a real composite switch: both radios follow it. */
+  async toggleAirplane() {
+    const next = !toggles.get()['Airplane mode'];
+    setToggleValue('Airplane mode', next);
+    await Promise.all([setWifiPower(!next), setBluetoothPower(!next)]);
+    this.requestUpdate();
+  }
+
+  async toggleWifi() {
+    const target = !wifiState.get().powered;
+    if (target && toggles.get()['Airplane mode']) setToggleValue('Airplane mode', false);
+    await setWifiPower(target);
+    this.requestUpdate();
+  }
+
+  async toggleBluetooth() {
+    const target = !bluetoothState.get().powered;
+    if (target && toggles.get()['Airplane mode']) setToggleValue('Airplane mode', false);
+    await setBluetoothPower(target);
+    this.requestUpdate();
+  }
+
+  /** One line under a quick tile that says what the switch actually does. */
+  quickDetail(label, on) {
+    const wifi = wifiState.get();
+    const bluetooth = bluetoothState.get();
+    if (label === 'Wi-Fi') {
+      if (wifi.busy === 'power') return 'Changing…';
+      if (!on) return 'Off';
+      if (wifi.connected?.ssid) return wifi.connected.ssid;
+      return 'Not connected';
+    }
+    if (label === 'Bluetooth') {
+      if (bluetooth.busy === 'power') return 'Changing…';
+      if (!on) return 'Off';
+      const connected = bluetooth.devices.filter(device => device.connected);
+      if (connected.length) return connected[0].name;
+      const paired = bluetooth.devices.filter(device => device.paired);
+      return paired.length ? `${paired.length} paired` : 'No devices';
+    }
+    if (label === 'Airplane mode') return on ? 'Radios off' : 'Radios on';
+    if (label === 'Do not disturb') return on ? 'Notifications muted' : 'Notifications on';
+    if (label === 'Dark') return on ? 'Dark theme' : 'Light theme';
+    return on ? 'On' : 'Off';
+  }
+
+  quickEnabled(label, current) {
+    if (label === 'Wi-Fi') return wifiState.get().powered;
+    if (label === 'Bluetooth') return bluetoothState.get().powered;
+    return Boolean(current[label]);
+  }
+
+  quickBusy(label) {
+    if (label === 'Wi-Fi') return Boolean(wifiState.get().busy);
+    if (label === 'Bluetooth') return Boolean(bluetoothState.get().busy);
+    if (label === 'Airplane mode') return Boolean(wifiState.get().busy || bluetoothState.get().busy);
+    return false;
   }
 
   renderHome() {
@@ -711,7 +791,7 @@ export class OsShell extends OrbitElement {
               <div class="category-chips">
                 ${CATEGORY_APPS.map(
                   label => html`<button @click=${() => {
-                    this.search = label === 'Media' ? 'Photos' : label === 'Utilities' ? 'Clock' : label === 'Communication' ? 'Phone' : 'Calendar';
+                    this.search = label === 'Media' ? 'Photos' : label === 'Utilities' ? 'Clock' : label === 'Communication' ? 'People' : 'Calendar';
                     this.requestUpdate();
                   }}>${label}</button>`,
                 )}
@@ -757,17 +837,16 @@ export class OsShell extends OrbitElement {
         <p>Make this space yours.</p>
         <div class="setting-line">
           <span>Grid size</span>
-          <button class="selection-pill" @click=${() => {
-            this.gridSize = this.gridSize === '4 × 5' ? '5 × 6' : '4 × 5';
-            this.requestUpdate();
-          }}>${this.gridSize}</button>
+          <small>Adapts to screen width</small>
         </div>
         <div class="setting-line">
           <span>App labels</span>
-          <button class=${`toggle ${this.labelsOn ? 'on' : ''}`} @click=${() => {
-            this.labelsOn = !this.labelsOn;
-            this.requestUpdate();
-          }}><i></i></button>
+          <button
+            class=${`toggle ${showHomeLabels.get() ? 'on' : ''}`}
+            aria-label="App labels"
+            aria-pressed=${showHomeLabels.get() ? 'true' : 'false'}
+            @click=${() => showHomeLabels.set(!showHomeLabels.get())}
+          ><i></i></button>
         </div>
         <div class="setting-line">
           <span>Wallpaper</span>
@@ -847,9 +926,10 @@ export class OsShell extends OrbitElement {
   }
 
   renderShade() {
-    const list = notifications.get();
+    const allow = allowNotifications.get();
+    const list = allow ? notifications.get() : [];
     const currentToggles = toggles.get();
-    const device = bluetoothDevice.get();
+    const quiet = Boolean(currentToggles['Do not disturb']);
     return html`
       <div class=${`shade-screen ${this.shadeExpanded ? 'expanded' : ''}`}>
         <div class="shade-handle" @click=${() => {
@@ -865,20 +945,30 @@ export class OsShell extends OrbitElement {
         </div>
         <div class="quick-grid">
           ${quickItems.slice(0, this.shadeExpanded ? 8 : 4).map(({ label, icon: name }) => {
-            const on = Boolean(currentToggles[label]);
-            const detail =
-              label === 'Wi-Fi' && on
-                ? 'Orbit-5G'
-                : label === 'Bluetooth' && device
-                  ? device.battery !== null && device.battery !== undefined
-                    ? `${device.name} · ${device.battery}%`
-                    : device.name
-                  : on
-                    ? 'On'
-                    : 'Off';
+            const on = this.quickEnabled(label, currentToggles);
+            const busy = this.quickBusy(label);
+            const detail = this.quickDetail(label, on);
+            const handle = () => {
+              if (label === 'Wi-Fi') return this.toggleWifi();
+              if (label === 'Bluetooth') return this.toggleBluetooth();
+              if (label === 'Airplane mode') return this.toggleAirplane();
+              if (label === 'Dark') {
+                toggleQuick('Dark');
+                themeLight.set(on);
+                return undefined;
+              }
+              toggleQuick(label);
+              return undefined;
+            };
             return html`
-              <button class=${`quick-tile ${on ? 'enabled' : ''}`} @click=${() => toggleQuick(label)}>
-                <span>${icon(name, 19)}</span><b>${label}</b><small>${detail}</small>
+              <button
+                class=${`quick-tile ${on ? 'enabled' : ''} ${busy ? 'busy' : ''}`}
+                ?disabled=${busy}
+                aria-pressed=${on ? 'true' : 'false'}
+                aria-label=${`${label}: ${detail}`}
+                @click=${handle}
+              >
+                <span>${icon(name, 19)}</span><b>${label}</b><small>${busy ? 'Working…' : detail}</small>
               </button>
             `;
           })}
@@ -900,9 +990,18 @@ export class OsShell extends OrbitElement {
           <small class="system-note">${busOnline.get() ? 'Mongo bus connected' : 'Mongo bus offline'}${localMirror.get().pending > 0 ? ` · ${localMirror.get().pending} queued locally` : ''}</small>
           <div>
             ${icon('volume-2', 16)}
-            <input aria-label="Volume" type="range" min="0" max="100" value="54" />
-            <span>54%</span>
+            <input
+              aria-label="Volume"
+              type="range"
+              min="0"
+              max="100"
+              .value=${String(volume.get() ?? 0)}
+              ?disabled=${volume.get() == null}
+              @input=${event => applyVolume(Number(event.target.value))}
+            />
+            <span>${volume.get() == null ? '—' : `${volume.get()}%`}</span>
           </div>
+          ${volumeNote.get() ? html`<small class="system-note">${volumeNote.get()}</small>` : nothing}
         </div>
         <div class="notification-heading">
           <b>Notifications</b>
@@ -911,45 +1010,49 @@ export class OsShell extends OrbitElement {
           </button>
         </div>
         <div class="notifications-list">
-          ${list.length
-            ? list.map(
-                note => html`
-                  <div
-                    class=${`notification ${this.noticeExpanded === note.id ? 'notification-open' : ''}`}
-                    @click=${() => {
-                      this.noticeExpanded = this.noticeExpanded === note.id ? null : note.id;
-                      this.requestUpdate();
-                    }}
-                  >
-                    <span class="notification-icon">${icon(note.icon ?? 'info-circle', 16)}</span>
-                    <div class="flex-1">
-                      <div class="notification-meta"><b>${note.app}</b><small>${note.time}</small></div>
-                      <strong>${note.title}</strong>
-                      <p>${note.text}</p>
-                      ${this.noticeExpanded === note.id
-                        ? html`
-                            <div class="notification-actions">
-                              <button>Reply</button>
-                              <button @click=${event => {
-                                event.stopPropagation();
-                                dismissNotification(note.id);
-                              }}>Dismiss</button>
-                            </div>
-                          `
-                        : nothing}
-                    </div>
-                    <button
-                      class="notification-dismiss"
-                      @click=${event => {
-                        event.stopPropagation();
-                        dismissNotification(note.id);
-                      }}
-                      aria-label="Dismiss notification"
-                    >${icon('x', 15)}</button>
-                  </div>
-                `,
-              )
-            : html`<div class="notifications-empty">You&apos;re all caught up.</div>`}
+          ${!allow
+            ? html`<div class="notifications-empty">Notifications are turned off in Settings.</div>`
+            : quiet
+              ? html`<div class="notifications-empty">Do not disturb is on. New alerts are hidden.</div>`
+              : list.length
+                ? list.map(
+                    note => html`
+                      <div
+                        class=${`notification ${this.noticeExpanded === note.id ? 'notification-open' : ''}`}
+                        @click=${() => {
+                          this.noticeExpanded = this.noticeExpanded === note.id ? null : note.id;
+                          this.requestUpdate();
+                        }}
+                      >
+                        <span class="notification-icon">${icon(note.icon ?? 'info-circle', 16)}</span>
+                        <div class="flex-1">
+                          <div class="notification-meta"><b>${note.app}</b><small>${note.time}</small></div>
+                          <strong>${note.title}</strong>
+                          <p>${note.text}</p>
+                          ${this.noticeExpanded === note.id
+                            ? html`
+                                <div class="notification-actions">
+                                  <button>Reply</button>
+                                  <button @click=${event => {
+                                    event.stopPropagation();
+                                    dismissNotification(note.id);
+                                  }}>Dismiss</button>
+                                </div>
+                              `
+                            : nothing}
+                        </div>
+                        <button
+                          class="notification-dismiss"
+                          @click=${event => {
+                            event.stopPropagation();
+                            dismissNotification(note.id);
+                          }}
+                          aria-label="Dismiss notification"
+                        >${icon('x', 15)}</button>
+                      </div>
+                    `,
+                  )
+                : html`<div class="notifications-empty">You&apos;re all caught up.</div>`}
         </div>
         <div class="shade-footer">
           <span>Manage</span>
@@ -995,7 +1098,8 @@ export class OsShell extends OrbitElement {
   }
 
   renderLockScreen() {
-    const list = notifications.get();
+    const quiet = Boolean(toggles.get()['Do not disturb']);
+    const list = showLockNotifications.get() && allowNotifications.get() && !quiet ? notifications.get() : [];
     const [clock, meridiem] = time.get().split(' ');
     return html`
       <div class="lock-screen">
@@ -1019,17 +1123,15 @@ export class OsShell extends OrbitElement {
           )}
         </div>
         <div class="lock-screen-bottom">
-          <span>${this.auth?.methods?.fingerprint
-            ? 'Touch the sensor to unlock'
-            : this.auth?.configured
-              ? 'Use your passkey to unlock'
-              : 'No passkey or fingerprint enrolled'}</span>
+          <span>${this.auth?.configured
+            ? 'Use your passkey to unlock'
+            : 'No passkey enrolled'}</span>
           <div class="lock-actions">
             <button
-              class=${`fingerprint-button ${this.biometric && this.unlockMethod === 'fingerprint' ? 'fingerprint-reading' : ''}`}
-              @click=${() => this.unlockWithFingerprint()}
+              class=${`fingerprint-button ${this.biometric && this.unlockMethod === 'passkey' ? 'fingerprint-reading' : ''}`}
+              @click=${() => this.unlockWithPasskey()}
               ?disabled=${this.authBusy}
-              aria-label="Unlock with fingerprint or face"
+              aria-label="Unlock with a passkey"
             >${icon('fingerprint', 31)}</button>
             ${this.auth?.methods?.passkey
               ? html`
@@ -1042,11 +1144,9 @@ export class OsShell extends OrbitElement {
                 `
               : nothing}
           </div>
-          <span>${this.auth?.methods?.fingerprint
-            ? this.auth?.fingerprint?.name || 'Fingerprint sensor'
-            : this.auth?.configured
-              ? 'Fingerprint, face or YubiKey'
-              : 'Add one in Settings › Privacy & security'}</span>
+          <span>${this.auth?.configured
+            ? 'Platform passkey or security key'
+            : 'Add one in Settings › Privacy & security'}</span>
           ${this.authError ? html`<span class="lock-error">${this.authError}</span>` : nothing}
         </div>
         ${this.biometric
@@ -1055,7 +1155,7 @@ export class OsShell extends OrbitElement {
                 <div class="biometric-dialog">
                   <div class="biometric-symbol">${icon(this.unlockMethod === 'key' ? 'key' : 'fingerprint', 32)}</div>
                   <b>Confirm it&apos;s you</b>
-                  <p>${this.unlockMethod === 'key' ? 'Touch your security key' : 'Touch the fingerprint sensor or look at the camera'}</p>
+                  <p>${this.unlockMethod === 'key' ? 'Touch your security key' : 'Confirm with your passkey'}</p>
                   <span class="biometric-progress">Waiting for the authenticator…</span>
                   <button @click=${() => {
                     this.#authAbort?.abort();
@@ -1083,8 +1183,8 @@ export class OsShell extends OrbitElement {
     const currentApp = this.activeApp ? apps.find(app => app.id === this.activeApp) : null;
     return html`
       <main
-        class=${`os-stage ${light ? 'light-mode' : ''}`}
-        style=${styleMap({ '--accent': accent.get(), '--wallpaper': `url("${wallpaper.get() || '/orbit-wallpaper.png'}")` })}
+        class=${`os-stage ${light ? 'light-mode' : ''} ${reduceMotion.get() ? 'reduce-motion' : ''}`}
+        style=${styleMap({ '--accent': accent.get(), '--wallpaper': `url("${wallpaper.get() || './orbit-wallpaper.png'}")` })}
         @touchstart=${event => this.onTouchStart(event)}
         @touchmove=${event => this.onTouchMove(event)}
         @touchend=${event => this.onTouchEnd(event)}

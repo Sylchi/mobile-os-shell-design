@@ -1,21 +1,21 @@
 /**
- * `<orbit-icon>` — framework-free icon element backed by the sprite in Mongo.
+ * `<orbit-icon>` — framework-free icon element backed by a shared SVG sprite.
  *
- * The sprite is composed by the API from `db.icons` and fetched once per
- * page; every `<use>` in the document shares it. Light DOM, so the global
- * stylesheet and `currentColor` keep working.
+ * The local Node deployment serves the pinned sprite from `db.icons`; the
+ * static build ships the same pins as `icons.svg` next to the shell. Resolving
+ * the URL from `import.meta.url` keeps it valid under a GitHub Pages project
+ * subpath. Light DOM, so the global stylesheet and `currentColor` keep working.
  *
  *   <orbit-icon name="phone"></orbit-icon>
  *   <orbit-icon name="chevron-right" size="16"></orbit-icon>
  *   <orbit-icon name="phone-filled" size="20"></orbit-icon>
  *   <orbit-icon name="camera" size="20" label="Take a photo"></orbit-icon>
  *
- * `name` is the symbol id in `db.icons`: Tabler's own name for the outline
- * set, plus a `-filled` suffix for the filled variant. The whole ~7k catalog is
- * in Mongo, so a new glyph needs no re-vendor — see `GET /api/icons.json?q=`.
+ * `name` is the symbol id: Tabler's own name for the outline set, plus a
+ * `-filled` suffix for the filled variant.
  */
 
-const SPRITE = '/api/icons.svg';
+const SPRITE = new URL('../../icons.svg', import.meta.url).href;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export class OrbitIcon extends HTMLElement {

@@ -3,8 +3,7 @@
  * the whole ~7k Tabler catalog is already in MongoDB.
  */
 export const apps = [
-  { id: 'phone', label: 'Phone', icon: 'phone', color: '#68c99b', subtitle: 'Recent calls' },
-  { id: 'contacts', label: 'Contacts', icon: 'contact-round', color: '#61a9e8', subtitle: 'Your people' },
+  { id: 'people', label: 'People', icon: 'contact-round', color: '#68c99b', subtitle: 'Messages & calls' },
   { id: 'accounts', label: 'Accounts', icon: 'cloud', color: '#73b9a2', subtitle: 'Connections & sync' },
   { id: 'calendar', label: 'Calendar', icon: 'calendar-days', color: '#ed7078', subtitle: 'Your schedule' },
   { id: 'photos', label: 'Photos', icon: 'image', color: '#e8aa63', subtitle: 'Recent memories' },
@@ -15,10 +14,8 @@ export const apps = [
   { id: 'clock', label: 'Clock', icon: 'clock-3', color: '#e8e9eb', subtitle: 'Alarms & timers' },
   { id: 'calculator', label: 'Calculator', icon: 'calculator', color: '#82a5dc', subtitle: 'Quick calculations' },
   { id: 'browser', label: 'Browser', icon: 'globe', color: '#73a7de', subtitle: 'Explore the web' },
-  { id: 'terminal', label: 'Terminal', icon: 'terminal', color: '#7ee787', subtitle: 'Shell & SSH' },
   { id: 'mail', label: 'Mail', icon: 'mail', color: '#64a7df', subtitle: 'Inbox' },
   { id: 'camera', label: 'Camera', icon: 'camera', color: '#d3d5d9', subtitle: 'Capture a moment' },
-  { id: 'messages', label: 'Messages', icon: 'message-circle', color: '#68c99b', subtitle: 'Your conversations' },
   { id: 'vault', label: 'Vault', icon: 'shield', color: '#c0a46b', subtitle: 'Local secrets' },
   { id: 'logs', label: 'System Log', icon: 'scroll-text', color: '#8fb7d9', subtitle: 'Logs, events & config' },
 ];
@@ -26,12 +23,21 @@ export const apps = [
 export const quickItems = [
   { label: 'Wi-Fi', icon: 'wifi' },
   { label: 'Bluetooth', icon: 'bluetooth' },
-  { label: 'Airplane', icon: 'plane' },
-  { label: 'Flashlight', icon: 'flashlight' },
-  { label: 'Rotation', icon: 'rotate-cw' },
-  { label: 'Battery saver', icon: 'battery' },
+  { label: 'Airplane mode', icon: 'plane' },
   { label: 'Do not disturb', icon: 'moon' },
-  { label: 'Location', icon: 'map-pin' },
+  { label: 'Dark', icon: 'moon-stars' },
 ];
 
-export const appById = id => apps.find(app => app.id === id) ?? null;
+export const APP_ALIASES = {
+  phone: 'people',
+  contacts: 'people',
+  doorbell: 'people',
+  messages: 'people',
+};
+
+export const canonicalAppId = id => APP_ALIASES[id] ?? id;
+
+export const appById = id => {
+  const canonical = canonicalAppId(id);
+  return apps.find(app => app.id === canonical) ?? null;
+};

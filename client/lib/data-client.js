@@ -2,7 +2,7 @@
  * Browser-side calls for the personal data bridge. Nothing here touches the
  * Mongo driver; the server exposes small JSON endpoints over the local bridge.
  */
-import { apiGet, apiPost, apiPut, queryString } from './api-client.js';
+import { apiDelete, apiGet, apiPost, apiPut, queryString } from './api-client.js';
 import { cachedGet } from './read-cache.js';
 
 const statePath = key => `/api/state/${encodeURIComponent(key)}`;
@@ -50,6 +50,29 @@ export const getContactsPage = ({ q = '', limit = 200, cursor = '', sort = '', f
   cachedPage(`/api/contacts${qs({ q, limit, cursor, sort, filter })}`, 'contacts');
 export const getContacts = ({ q = '', limit = 400, cursor = '', sort = '', filter = '' } = {}) =>
   getContactsPage({ q, limit, cursor, sort, filter }).then(data => data.items);
+
+/* ------------------------------------------------- entities & endpoints */
+
+const entityPath = id => `/api/entities/${encodeURIComponent(id)}`;
+
+export const getEntities = () => apiGet('/api/entities').then(data => data?.entities ?? []);
+export const getEntity = id => apiGet(entityPath(id)).then(data => data?.entity ?? null);
+export const getEntityByEndpoint = endpointId =>
+  apiGet(`/api/entities/by-endpoint/${encodeURIComponent(endpointId)}`).then(data => data?.entity ?? null);
+export const createEntity = ({ name, contactId = null, kind = '' } = {}) =>
+  apiPost('/api/entities', { name, contactId, kind }).then(data => data?.entity ?? null);
+export const addEntityEndpoint = (id, card) =>
+  apiPost(`${entityPath(id)}/endpoints`, { card }).then(data => data?.entity ?? null);
+export const removeEntityEndpoint = (id, endpointId) =>
+  apiDelete(`${entityPath(id)}/endpoints/${encodeURIComponent(endpointId)}`).then(data => data?.entity ?? null);
+export const getEntityMessages = (id, { limit = 200 } = {}) =>
+  apiGet(`${entityPath(id)}/messages${qs({ limit })}`).then(data => data?.messages ?? []);
+export const createEntityMessage = (id, body) =>
+  apiPost(`${entityPath(id)}/messages`, body).then(data => data?.message ?? null);
+export const updateEntityMessage = (id, msgId, body) =>
+  apiPost(`${entityPath(id)}/messages/${encodeURIComponent(msgId)}/status`, body).then(data => data?.message ?? null);
+export const postEntityReceipt = ({ signal, fromEndpointId, msgId }) =>
+  apiPost('/api/entities/receipt', { signal, fromEndpointId, msgId });
 export const getCalendarPage = ({ from = '', to = '', limit = 500, cursor = '' } = {}) =>
   cachedPage(`/api/calendar${qs({ from, to, limit, cursor })}`, 'events');
 export const getCalendar = ({ from = '', to = '', limit = 500, cursor = '' } = {}) =>

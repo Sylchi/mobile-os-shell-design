@@ -5,7 +5,7 @@
  */
 export const manifestTheme = {
   accent: '#73b9a2',
-  wallpaper: '/orbit-wallpaper.png',
+  wallpaper: './orbit-wallpaper.png',
   palette: {},
 };
 

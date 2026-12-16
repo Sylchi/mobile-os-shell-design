@@ -6,20 +6,25 @@
  * style and font URLs through Resource Timing, so after the worker is active it
  * sends that list over. `public/sw.js` keeps the small core list as a safety
  * net; this pass fills in the rest of the import graph and vendored modules.
+ *
+ * Every URL is resolved from `import.meta.url` so the same code works at the
+ * root of the local bridge and under a GitHub Pages project subpath.
  */
 
 const shellCacheName = names => names.find(name => name.startsWith('orbit-shell-'));
 const mediaCacheName = names => names.find(name => name.startsWith('orbit-media-'));
+const SW_URL = new URL('../../sw.js', import.meta.url);
+const SW_SCOPE = new URL('../../', import.meta.url);
 
 function resourceUrls() {
-  const urls = new Set(['/', '/api/icons.svg']);
+  const urls = new Set([new URL('./', location.href).href, new URL('../../icons.svg', import.meta.url).href]);
   if (typeof performance !== 'undefined') {
     for (const entry of performance.getEntriesByType('resource')) {
       try {
         const url = new URL(entry.name);
         if (url.origin !== location.origin) continue;
-        if (url.pathname.startsWith('/api/') && url.pathname !== '/api/icons.svg') continue;
-        urls.add(`${url.pathname}${url.search}`);
+        if (url.pathname.startsWith('/api/')) continue;
+        urls.add(url.href);
       } catch {
         // Ignore entries that are not parseable URLs.
       }
@@ -36,7 +41,7 @@ function warm(registration) {
 export function registerOfflineShell() {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   navigator.serviceWorker
-    .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+    .register(SW_URL.href, { scope: SW_SCOPE.href, updateViaCache: 'none' })
     .then(registration => {
       navigator.serviceWorker.ready.then(() => warm(registration)).catch(() => {});
       // Fonts and late images finish after the first warm pass.

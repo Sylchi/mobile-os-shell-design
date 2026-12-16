@@ -61,6 +61,13 @@ export async function handleInbox(req, res, url, pathname) {
     if (rest.endsWith('/send')) {
       if (!wantMethod(req, res, 'POST')) return;
       const id = rest.slice(0, -'/send'.length);
+      if (id.startsWith('entity:')) {
+        // Entities are reached through their endpoints, not a local outbox.
+        sendJson(res, 409, {
+          error: 'Send through /api/entities/:id and let the browser deliver via an endpoint',
+        });
+        return;
+      }
       const body = await readJson(req);
       const message = await sendMessage({
         threadId: id,

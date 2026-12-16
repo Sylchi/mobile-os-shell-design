@@ -66,6 +66,7 @@ export function fullDate(value) {
 export function channelLabel(channel) {
   if (channel === 'email') return 'Email';
   if (channel === 'sms') return 'SMS';
-  if (channel === 'mixed') return 'Messenger + Email';
+  if (channel === 'orbit') return 'Orbit';
+  if (channel === 'mixed') return 'Orbit + imported';
   return 'Messenger';
 }

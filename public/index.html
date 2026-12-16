@@ -10,37 +10,38 @@
       content="A touch-first mobile operating system prototype with a complete launcher, system controls, and built-in apps."
     />
     <title>Orbit OS — A mobile operating system</title>
-    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <link rel="icon" href="/icon-light-32x32.png" media="(prefers-color-scheme: light)" />
-    <link rel="icon" href="/icon-dark-32x32.png" media="(prefers-color-scheme: dark)" />
-    <link rel="apple-touch-icon" href="/apple-icon.png" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="./icon-light-32x32.png" media="(prefers-color-scheme: light)" />
+    <link rel="icon" href="./icon-dark-32x32.png" media="(prefers-color-scheme: dark)" />
+    <link rel="apple-touch-icon" href="./apple-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Orbit OS" />
-    <link rel="stylesheet" href="/styles.css" />
-    <link rel="stylesheet" href="/elements.css" />
+    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./elements.css" />
 
     <!-- No bundler: the browser resolves the same bare specifiers the source
-         uses, straight into the vendored copies of Lit and Nanostores. -->
+         uses, straight into the vendored copies of Lit and Nanostores.
+         Relative URLs keep the shell portable to GitHub Pages project paths. -->
     <script type="importmap">
       {
         "imports": {
-          "lit": "/vendor/lit/index.js",
-          "lit/": "/vendor/lit/",
-          "lit-html": "/vendor/lit-html/lit-html.js",
-          "lit-html/": "/vendor/lit-html/",
-          "lit-element/": "/vendor/lit-element/",
-          "@lit/reactive-element": "/vendor/@lit/reactive-element/reactive-element.js",
-          "@lit/reactive-element/": "/vendor/@lit/reactive-element/",
-          "nanostores": "/vendor/nanostores/index.js",
-          "nanostores/": "/vendor/nanostores/"
+          "lit": "./vendor/lit/index.js",
+          "lit/": "./vendor/lit/",
+          "lit-html": "./vendor/lit-html/lit-html.js",
+          "lit-html/": "./vendor/lit-html/",
+          "lit-element/": "./vendor/lit-element/",
+          "@lit/reactive-element": "./vendor/@lit/reactive-element/reactive-element.js",
+          "@lit/reactive-element/": "./vendor/@lit/reactive-element/",
+          "nanostores": "./vendor/nanostores/index.js",
+          "nanostores/": "./vendor/nanostores/"
         }
       }
     </script>
   </head>
   <body class="font-sans antialiased">
     <div id="root"></div>
-    <script type="module" src="/client/main.js"></script>
+    <script type="module" src="./client/main.js"></script>
   </body>
 </html>

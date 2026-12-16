@@ -11,12 +11,10 @@ product goals.
 
 Requirements:
 
-- Node.js (runs the server, workers and tests; `./bin/msr` is the legacy
+- Node.js (runs the server and tests; `./bin/msr` is the legacy
   qnode/QuickJS launcher and is no longer used by the jobs).
 - MongoDB running as a replica set `rs0` at `127.0.0.1:27017` (data at
   `/data/mongodb` on this host).
-- Official Nomad package for supervised workers (`nomad` on PATH, Arch package
-  `nomad`, tested with v2.1.1).
 
 Install JS dependencies:
 
@@ -47,69 +45,46 @@ proxy). Override with `HOST`, `PORT`, `ORBIT_WEB_PROXY_PORT`, `MONGODB_URI`
 (default `mongodb://127.0.0.1:27017/?replicaSet=rs0`), and `MONGODB_DB`
 (default `db`).
 
-## Nomad setup (host services)
+## Host services
 
-systemd owns host services (`mongod`, `nomad.service`); Nomad owns application
-processes using the `raw_exec` driver. No Docker or Podman is used.
+There is no Nomad, no container runtime and no second supervisor. systemd (or
+the kiosk session launcher) starts two host services: `mongod` and the single
+Orbit Node process (`node server/server.mjs`). Everything else runs in the
+browser tab or is started on demand.
+
+The server is deliberately small. It exposes the Mongo-backed API/SSE surface
+plus the handful of host capabilities a browser cannot provide itself:
+
+| Bridge | Why it is server-side |
+| --- | --- |
+| `/api/network/*` | Wi-Fi (`iwctl`) and Bluetooth (`bluetoothctl`) radios |
+| `/api/system/brightness` | Backlight via logind D-Bus, then sysfs |
+| `/api/system/volume` | Default audio sink via `pactl` or `wpctl` |
+| `/api/system` | Battery, backlight and host facts from `/proc` + `/sys` |
+
+Browser-native capabilities replace the old bridges: WebRTC for calls, WebAuthn
+for passkeys, Web Bluetooth where available, and direct CDP/WebSocket
+connections from page code. The removed host bridges were the PTY/SSH Terminal,
+Docker/containerd sockets, raw TCP tunneling, keyboard-layout switching,
+fingerprint/fprintd unlock, `orbitd` device state, hardware inventory, and the
+Nomad job specs that supervised them.
+
+On-demand ingestion is triggered from Accounts (`POST /api/ingest/.../run`) or
+run directly, for example:
 
 ```bash
-# one-time host setup (already applied on this machine)
-sudo pacman -S --noconfirm nomad
-sudo install -m 0644 deploy/nomad.hcl /etc/nomad.d/local.hcl
-sudo install -m 0644 deploy/tmpfiles.d/nomad.conf /etc/tmpfiles.d/nomad.conf
-sudo systemd-tmpfiles --create /etc/tmpfiles.d/nomad.conf
-nomad config validate /etc/nomad.d
-sudo systemctl enable --now nomad
+node ingest/google-runner.js   # incremental Google sync for enabled sources
+node ingest/github-runner.js   # GitHub discover/fetch (GITHUB_MODE)
+node ingest/journal-forward.mjs
 ```
 
-`deploy/tmpfiles.d/nomad.conf` gives `/var/lib/nomad` mode `0711` so `raw_exec`
-tasks running as `ken` can traverse to their allocation directories while the
-allocation/task directories stay restrictive.
-
-Manage jobs from the repository root:
-
-```bash
-# validate/plan all specs
-npm run jobs:plan
-
-# submit/update the always-on shell jobs (world-* are excluded)
-npm run jobs:run
-
-# include the opt-in heavy enrichment workers too
-npm run jobs:run:all
-
-# or individually:
-nomad job run -detach deploy/jobs/orbit-server.nomad.hcl
-
-# inspect
-nomad job status
-nomad job status orbit-server
-nomad alloc status <alloc-id>
-nomad alloc logs -f <alloc-id> orbit-server
-
-# stop
-nomad job stop orbit-server
-```
-
-Job specs in `deploy/jobs/`:
-
-- `orbit-server`: shell server + framing proxy.
-- `journal-forward`: mirrors systemd journal into `log.appended` events.
-- `github-discover`, `github-fetch`: GitHub enumeration/content workers.
-- `world-wiki` (opt-in): four sharded Wikipedia enrichment groups; CPU-heavy.
-- `world-gmail` (opt-in): Gmail item to world model enrichment; CPU-heavy.
-- `google-sync`: incremental Google sync for enabled sources.
-
-The world enrichers are deliberately stopped by default. Start them with
-`npm run jobs:run:all` (or an individual `nomad job run`) only when you want
-the bulk world-model pass; they can saturate the CPU and spin up the fan.
-
-All specs use `/usr/bin/env -C <cwd> ...` because this Nomad version rejects
-task-level `cwd`. GitHub workers read `db.secrets.github_token`. Accounts →
-GitHub → **Create GitHub credential** creates an OAuth app owned by your
-GitHub account (device flow on, token expiry off) and stores a non-expiring
-token; this needs a github.com login in the Browser app. If the token is
-revoked later, run the same action again.
+The direction is to move ingestion into browser workers (postMessage + CDP)
+with config and code in IndexedDB, leaving the Node process only for MongoDB,
+SSE, and the light host bridge above. The GitHub workers read
+`db.secrets.github_token`; Accounts → GitHub → **Create GitHub credential**
+creates an OAuth app owned by your GitHub account (device flow on, token expiry
+off) and stores a non-expiring token; this needs a github.com login in the
+Browser app. If the token is revoked later, run the same action again.
 
 ## Tests and checks
 
@@ -275,11 +250,11 @@ bin/msr ingest/wiki-index.js --sample=20000 --limit=5000 --dry-run
 bin/msr ingest/wiki-index.js --limit=5000      # write a measured slice
 ```
 
-`deploy/jobs/world-wiki-index.nomad.hcl` is the continuous job (one cursor,
-60-second idle re-check). It is a bulk job, so `npm run jobs:run` skips it; run
-`nomad job run deploy/jobs/world-wiki-index.nomad.hcl` when you want it. The
-worker is resumable and idempotent: a batch is written before its cursor moves,
-re-running rewrites the same rows, and vocabulary ids are never renumbered.
+`node ingest/wiki-index.js` is the continuous worker (one cursor, 60-second
+idle re-check when run without `--limit`). It is a bulk job: run it when you
+want it. The worker is resumable and idempotent: a batch is written before its
+cursor moves, re-running rewrites the same rows, and vocabulary ids are never
+renumbered.
 This stage is a forward index only; an inverted term → article index is the
 next layer, and is sized from the measured frequencies rather than guessed.
 
@@ -325,11 +300,10 @@ answer; the layer never guesses.
 ### Logs and troubleshooting
 
 - Unified logs: `/api/logs` or `log.appended` events in `db.events`.
-- `journal-forward` runs under Nomad and imports journald entries with source =
-  unit or syslog identifier.
+- `journal-forward` imports journald entries with source = unit or syslog
+  identifier; run `node ingest/journal-forward.mjs` to start it.
 - MongoDB logs: `/var/log/mongodb/mongod.log`.
-- Nomad logs: `journalctl -u nomad`, `nomad alloc logs <alloc> <task>`.
-- If `raw_exec` tasks fail with `permission denied`, verify `/var/lib/nomad` is
-  `0711` (`stat -c '%a' /var/lib/nomad`) and the tmpfiles override is installed.
+- Orbit server logs: the foreground `npm start` output or your kiosk unit's
+  `journalctl -u <orbit-unit>`.
 - If Mongo reads over 16 KiB fail with `MongoNetworkError: connection closed`,
-  run `node scripts/patch-mongodb.mjs` and restart the allocation.
+  run `node scripts/patch-mongodb.mjs` and restart the server.

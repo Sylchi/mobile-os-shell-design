@@ -9,7 +9,7 @@ import { migrateLegacyState } from '../lib/state.server.js';
 import { ensureBuiltinLambdas } from '../lib/builtin-lambdas.js';
 import { getThreadSummaries } from '../lib/data/inbox.server.js';
 import { createStaticHandler } from './static.mjs';
-import { handleBrightness, handleHardware, handleSystem } from './routes/system.mjs';
+import { handleBrightness, handleSystem, handleVolume } from './routes/system.mjs';
 import { handleAssistant } from './routes/assistant.mjs';
 import {
   handleAvatarMedia,
@@ -32,20 +32,16 @@ import {
   handleState,
 } from './routes/events.mjs';
 import { handleIngest } from './routes/ingest.mjs';
+import { handleEntities } from './routes/entities.mjs';
 import { handleNetwork } from './routes/network.mjs';
 import { handleAuth } from './routes/auth.mjs';
-import { handleDocker } from './routes/docker.mjs';
-import { handleContainerd } from './routes/containerd.mjs';
 import { handleCode } from './routes/code.mjs';
 import { handleTests } from './routes/tests.mjs';
 import { handleFs } from './routes/fs.mjs';
 import { handleCameraCapture } from './routes/camera.mjs';
 import { configureWeb, handleWeb } from './routes/web.mjs';
-import { attachSocketBridge, handleSocket } from './routes/socket.mjs';
 import { handleBrowser } from './routes/browser.mjs';
-import { attachTerminal, handleTerminal } from './routes/terminal.mjs';
 import { handleIconFile, handleIconList, handleIconSprite } from './routes/icons.mjs';
-import { handleKeyboard } from './routes/input.mjs';
 import { handleCodeDb } from './routes/code-db.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -76,8 +72,9 @@ let proxyAvailable = webProxyPort > 0 && webProxyPort !== port;
  * web-framing proxy. TLS is optional and only needed when the shell is opened
  * from a name other than `localhost` (WebAuthn requires a secure context).
  *
- * `/api/net/socket` is the one WebSocket surface: it upgrades to a raw TCP/TLS
- * tunnel for shell modules and lives beside the HTTP routes.
+ * The only host bridges left are the ones the browser cannot do itself:
+ * Wi-Fi/Bluetooth radios (`/api/network`) and screen brightness, sink volume
+ * and battery (`/api/system`). Everything else runs in the page.
  */
 const publicDir = path.join(root, 'public');
 const clientDir = path.join(root, 'client');
@@ -109,10 +106,12 @@ const requestHandler = async (req, res) => {
       await handleSystem(res);
     } else if (pathname === '/api/system/brightness') {
       await handleBrightness(req, res);
-    } else if (pathname === '/api/system/hardware') {
-      await handleHardware(req, res, url);
+    } else if (pathname === '/api/system/volume') {
+      await handleVolume(req, res);
     } else if (pathname === '/api/inbox' || pathname.startsWith('/api/inbox/')) {
       await handleInbox(req, res, url, pathname);
+    } else if (pathname === '/api/entities' || pathname.startsWith('/api/entities/')) {
+      await handleEntities(req, res, url, pathname);
     } else if (pathname === '/api/contacts') {
       await handleDataList(req, res, url, 'contacts');
     } else if (pathname === '/api/calendar') {
@@ -153,14 +152,10 @@ const requestHandler = async (req, res) => {
       await handleAssistant(req, res, url);
     } else if (pathname === '/api/ingest' || pathname.startsWith('/api/ingest/')) {
       await handleIngest(req, res, url, pathname);
-    } else if (pathname === '/api/network/status') {
-      await handleNetwork(req, res, url);
+    } else if (pathname === '/api/network' || pathname.startsWith('/api/network/')) {
+      await handleNetwork(req, res, url, pathname);
     } else if (pathname === '/api/auth' || pathname.startsWith('/api/auth/')) {
       await handleAuth(req, res, url, pathname);
-    } else if (pathname === '/api/docker' || pathname.startsWith('/api/docker/')) {
-      await handleDocker(req, res, url, pathname);
-    } else if (pathname === '/api/containerd' || pathname.startsWith('/api/containerd/')) {
-      await handleContainerd(req, res, url, pathname);
     } else if (pathname === '/api/code-db' || pathname.startsWith('/api/code-db/')) {
       await handleCodeDb(req, res, url, pathname);
     } else if (pathname.startsWith('/api/code/') || pathname.startsWith('/api/fn/')) {
@@ -171,12 +166,6 @@ const requestHandler = async (req, res) => {
       await handleFs(req, res, url, pathname);
     } else if (pathname === '/api/camera/captures') {
       await handleCameraCapture(req, res);
-    } else if (pathname === '/api/net/config' || pathname === '/api/net/socket') {
-      handleSocket(req, res, pathname);
-    } else if (pathname === '/api/terminal/config' || pathname === '/api/terminal/stream') {
-      handleTerminal(req, res, pathname);
-    } else if (pathname === '/api/input/keyboard' || pathname.startsWith('/api/input/keyboard/')) {
-      await handleKeyboard(req, res, url);
     } else if (pathname === '/api/browser' || pathname.startsWith('/api/browser/')) {
       await handleBrowser(req, res, url, pathname);
     } else if (pathname === '/api/web' || pathname.startsWith('/api/web/')) {
@@ -229,9 +218,6 @@ const tlsKey = std.getenv('ORBIT_TLS_KEY');
 const tlsOptions = tlsCert && tlsKey ? { cert: readTextFile(tlsCert), key: readTextFile(tlsKey) } : null;
 
 const server = createHttpServer(requestHandler, tlsOptions);
-
-attachSocketBridge(server);
-attachTerminal(server);
 
 /* The proxy listener answers `/api/web/*` and nothing else. Pages served from
  * it are cross-origin to the shell, so the Browser app can sandbox them with

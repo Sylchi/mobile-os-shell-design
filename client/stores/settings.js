@@ -1,4 +1,3 @@
-import { connectBluetoothDevice, isBluetoothSupported } from '../lib/bluetooth.js';
 import { mongoAtom } from '../lib/store.js';
 import { manifestTheme } from '../theme.js';
 
@@ -9,19 +8,25 @@ export const navMode = mongoAtom('nav-mode', 'gesture');
 export const themeLight = mongoAtom('theme-light', false);
 export const homeWidget = mongoAtom('home-widget', false);
 export const hiddenHomeApps = mongoAtom('hidden-home-apps', []);
-export const bluetoothDevice = mongoAtom('bluetooth-device', null);
 
+/**
+ * Quick-setting keys are the contract between the shade, Settings and the
+ * device runtime. Keep the labels identical everywhere so a tile and its
+ * settings row always read the same value.
+ */
 export const toggles = mongoAtom('quick-toggles', {
   'Wi-Fi': true,
   Bluetooth: true,
   'Airplane mode': false,
-  Flashlight: false,
-  Rotation: false,
-  'Battery saver': false,
   'Do not disturb': false,
-  Location: true,
   Dark: true,
 });
+
+/** Behaviour that used to be decorative now has a durable switch. */
+export const reduceMotion = mongoAtom('reduce-motion', false);
+export const showLockNotifications = mongoAtom('show-lock-notifications', true);
+export const allowNotifications = mongoAtom('allow-notifications', true);
+export const screenTimeout = mongoAtom('screen-timeout', 30);
 
 export const dismissedNotifications = mongoAtom('notifications-dismissed', []);
 export const notificationsClearedAt = mongoAtom('notifications-cleared-at', null);
@@ -29,43 +34,29 @@ export const notificationsClearedAt = mongoAtom('notifications-cleared-at', null
 export const phoneFavorites = mongoAtom('phone-favorites', []);
 export const phoneRecentCalls = mongoAtom('phone-recent-calls', []);
 export const browserBookmarks = mongoAtom('browser-bookmarks', []);
+export const clockAlarms = mongoAtom('clock-alarms', [
+  { time: '6:30', days: 'Weekdays', on: true },
+  { time: '8:00', days: 'Sat, Sun', on: false },
+  { time: '9:00', days: 'Every day', on: true },
+]);
+export const showHomeLabels = mongoAtom('show-home-labels', true);
 
 function setToggle(label, enabled) {
   toggles.set({ ...toggles.get(), [label]: enabled });
 }
 
 /**
- * Bluetooth is the only quick tile that does real work: it asks the browser for
- * a device and remembers it. Everything else is a durable boolean.
+ * Flip a simple shell preference. Radios are controlled through the device
+ * store (`setWifiPower` / `setBluetoothPower`) because they have real host
+ * side effects; keeping them out of this generic helper avoids a toggle that
+ * only changes a boolean.
  */
-export async function toggleQuick(label) {
-  if (label === 'Bluetooth') {
-    if (bluetoothDevice.get()) {
-      bluetoothDevice.set(null);
-      setToggle('Bluetooth', false);
-      return;
-    }
-    if (!isBluetoothSupported()) {
-      setToggle('Bluetooth', true);
-      return;
-    }
-    try {
-      bluetoothDevice.set(await connectBluetoothDevice());
-      setToggle('Bluetooth', true);
-    } catch {
-      setToggle('Bluetooth', false);
-    }
-    return;
-  }
+export function toggleQuick(label) {
   setToggle(label, !toggles.get()[label]);
 }
 
-/** The settings app toggles Bluetooth through the same path as the shade. */
-export function toggleBluetooth() {
-  return toggleQuick('Bluetooth');
-}
-
 export function setToggleValue(label, enabled) {
+  if (toggles.get()[label] === enabled) return;
   setToggle(label, enabled);
 }
 

@@ -1,7 +1,21 @@
 import { atom } from 'nanostores';
 import { getNotifications, getStats } from '../lib/data-client.js';
-import { sendBusEvent, sendCommand, connectBus } from '../lib/bus-client.js';
-import { fetchSystemInfo, setBrightnessPercent } from '../lib/system-client.js';
+import { sendBusEvent, connectBus } from '../lib/bus-client.js';
+import { fetchSystemInfo, fetchVolume, setBrightnessPercent, setVolumePercent } from '../lib/system-client.js';
+import {
+  getWifi,
+  getBluetooth,
+  scanWifi as requestWifiScan,
+  connectWifi as requestWifiConnect,
+  disconnectWifi as requestWifiDisconnect,
+  setWifiPower as requestWifiPower,
+  scanBluetooth as requestBluetoothScan,
+  pairBluetooth as requestBluetoothPair,
+  connectBluetooth as requestBluetoothConnect,
+  disconnectBluetooth as requestBluetoothDisconnect,
+  forgetBluetooth as requestBluetoothForget,
+  setBluetoothPower as requestBluetoothPower,
+} from '../lib/network-client.js';
 import {
   accent,
   dismissedNotifications,
@@ -9,6 +23,7 @@ import {
   homeWidget,
   navMode,
   notificationsClearedAt,
+  setToggleValue,
   toggles,
 } from './settings.js';
 
@@ -18,8 +33,28 @@ export const stats = atom(null);
 export const busOnline = atom(false);
 export const brightness = atom(72);
 export const brightnessNote = atom(null);
-export const wifiNetworks = atom([]);
-export const wifiScanning = atom(false);
+export const volume = atom(null);
+export const volumeNote = atom(null);
+export const wifiState = atom({
+  supported: true,
+  powered: true,
+  connected: null,
+  networks: [],
+  scanning: false,
+  loading: true,
+  busy: '',
+  error: '',
+});
+export const bluetoothState = atom({
+  supported: true,
+  powered: true,
+  adapter: null,
+  devices: [],
+  scanning: false,
+  loading: true,
+  busy: '',
+  error: '',
+});
 export const notifications = atom([]);
 export const time = atom('');
 export const dateLabel = atom('');
@@ -28,7 +63,7 @@ export const currentDay = atom('');
 const notificationIcon = app => {
   if (app === 'Mail') return 'mail';
   if (app === 'Calendar') return 'calendar-event';
-  if (app === 'Messages') return 'message-circle';
+  if (app === 'Messages' || app === 'People') return 'message-circle';
   if (app === 'Vault') return 'shield';
   return 'info-circle';
 };
@@ -92,55 +127,197 @@ export function applyBrightness(input) {
 }
 
 let brightnessTimer = null;
+let volumeTimer = null;
 
-let wifiRequestId = null;
-let wifiTimeout = null;
+export function applyVolume(input) {
+  const next = Math.max(0, Math.min(100, Math.round(Number(input) || 0)));
+  volume.set(next);
+  if (volumeTimer !== null) window.clearTimeout(volumeTimer);
+  volumeTimer = window.setTimeout(async () => {
+    volumeTimer = null;
+    const result = await setVolumePercent(next);
+    volumeNote.set(result.ok ? null : result.error || 'Volume is not writable');
+  }, 140);
+}
 
-function settleWifiScan() {
-  wifiRequestId = null;
-  if (wifiTimeout !== null) {
-    window.clearTimeout(wifiTimeout);
-    wifiTimeout = null;
+export async function loadVolume() {
+  const data = await fetchVolume();
+  if (Number.isFinite(data?.percent)) volume.set(data.percent);
+}
+
+const timeLabel = () => new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const errorText = error => error?.message || 'The request failed';
+
+const patchWifi = patch => wifiState.set({ ...wifiState.get(), ...patch });
+const patchBluetooth = patch => bluetoothState.set({ ...bluetoothState.get(), ...patch });
+
+/** Read the current radio state without triggering a scan. */
+export async function loadWifi({ announce = false } = {}) {
+  try {
+    const data = await getWifi();
+    wifiState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+    setToggleValue('Wi-Fi', Boolean(data.powered));
+  } catch (error) {
+    patchWifi({ loading: false, error: errorText(error) });
+    if (announce) pushNotification('Wi-Fi', 'Status unavailable', errorText(error), timeLabel());
   }
-  wifiScanning.set(false);
 }
 
 export async function scanWifi() {
-  if (wifiScanning.get()) return;
-  const timeLabel = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  if (!busOnline.get()) {
-    pushNotification('Wi-Fi', 'Scan unavailable', 'The event stream is offline.', timeLabel);
-    return;
+  if (wifiState.get().scanning) return;
+  patchWifi({ scanning: true, error: '' });
+  try {
+    const data = await requestWifiScan();
+    wifiState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+  } catch (error) {
+    patchWifi({ scanning: false });
+    pushNotification('Wi-Fi', 'Scan failed', errorText(error), timeLabel());
   }
-  wifiScanning.set(true);
-  const { command, error } = await sendCommand('wifi.scan', {});
-  if (error || !command?.correlationId) {
-    pushNotification('Wi-Fi', 'Scan failed', error || 'The command was not accepted.', timeLabel);
-    settleWifiScan();
-    return;
+}
+
+export async function connectWifi(ssid, password) {
+  if (wifiState.get().busy) return { ok: false, error: 'Another Wi-Fi action is running' };
+  patchWifi({ busy: ssid, error: '' });
+  try {
+    const data = await requestWifiConnect(ssid, password);
+    wifiState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+    setToggleValue('Wi-Fi', true);
+    pushNotification('Wi-Fi', `Connected to ${ssid}`, 'The network is ready to use.', timeLabel());
+    return { ok: true };
+  } catch (error) {
+    patchWifi({ busy: '' });
+    pushNotification('Wi-Fi', `Could not join ${ssid}`, errorText(error), timeLabel());
+    return { ok: false, error: errorText(error) };
   }
-  wifiRequestId = command.correlationId;
-  if (wifiTimeout !== null) window.clearTimeout(wifiTimeout);
-  // One-shot timeout for this request; the user can tap scan again. No polling.
-  wifiTimeout = window.setTimeout(() => {
-    if (wifiRequestId !== command.correlationId) return;
-    settleWifiScan();
-    pushNotification('Wi-Fi', 'Scan timed out', 'The device agent did not answer.', timeLabel);
-  }, 15_000);
+}
+
+export async function disconnectWifi() {
+  patchWifi({ busy: 'disconnect' });
+  try {
+    const data = await requestWifiDisconnect();
+    wifiState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+    return { ok: true };
+  } catch (error) {
+    patchWifi({ busy: '' });
+    pushNotification('Wi-Fi', 'Could not disconnect', errorText(error), timeLabel());
+    return { ok: false, error: errorText(error) };
+  }
+}
+
+export async function setWifiPower(on) {
+  patchWifi({ busy: 'power' });
+  try {
+    const data = await requestWifiPower(on);
+    wifiState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+    setToggleValue('Wi-Fi', Boolean(data.powered));
+    return { ok: true };
+  } catch (error) {
+    patchWifi({ busy: '' });
+    pushNotification('Wi-Fi', on ? 'Could not turn Wi-Fi on' : 'Could not turn Wi-Fi off', errorText(error), timeLabel());
+    return { ok: false, error: errorText(error) };
+  }
+}
+
+export async function loadBluetooth({ announce = false } = {}) {
+  try {
+    const data = await getBluetooth();
+    bluetoothState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+    setToggleValue('Bluetooth', Boolean(data.powered));
+  } catch (error) {
+    patchBluetooth({ loading: false, error: errorText(error) });
+    if (announce) pushNotification('Bluetooth', 'Status unavailable', errorText(error), timeLabel());
+  }
+}
+
+export async function scanBluetooth() {
+  if (bluetoothState.get().scanning) return;
+  patchBluetooth({ scanning: true, error: '' });
+  try {
+    const data = await requestBluetoothScan(8);
+    bluetoothState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+  } catch (error) {
+    patchBluetooth({ scanning: false });
+    pushNotification('Bluetooth', 'Scan failed', errorText(error), timeLabel());
+  }
+}
+
+export async function pairBluetooth(address) {
+  if (bluetoothState.get().busy) return { ok: false, error: 'Another Bluetooth action is running' };
+  patchBluetooth({ busy: address, error: '' });
+  try {
+    const data = await requestBluetoothPair(address);
+    bluetoothState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+    setToggleValue('Bluetooth', true);
+    const device = data.devices?.find(item => item.address === address);
+    pushNotification(
+      'Bluetooth',
+      `Paired ${device?.name || address}`,
+      data.connected ? 'The device is connected.' : (data.message || 'The device is paired.'),
+      timeLabel(),
+    );
+    return { ok: true };
+  } catch (error) {
+    patchBluetooth({ busy: '' });
+    pushNotification('Bluetooth', 'Pairing failed', errorText(error), timeLabel());
+    return { ok: false, error: errorText(error) };
+  }
+}
+
+export async function connectBluetoothDevice(address) {
+  patchBluetooth({ busy: address });
+  try {
+    const data = await requestBluetoothConnect(address);
+    bluetoothState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+    return { ok: true };
+  } catch (error) {
+    patchBluetooth({ busy: '' });
+    pushNotification('Bluetooth', 'Could not connect', errorText(error), timeLabel());
+    return { ok: false, error: errorText(error) };
+  }
+}
+
+export async function disconnectBluetoothDevice(address) {
+  patchBluetooth({ busy: address });
+  try {
+    const data = await requestBluetoothDisconnect(address);
+    bluetoothState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+    return { ok: true };
+  } catch (error) {
+    patchBluetooth({ busy: '' });
+    pushNotification('Bluetooth', 'Could not disconnect', errorText(error), timeLabel());
+    return { ok: false, error: errorText(error) };
+  }
+}
+
+export async function forgetBluetooth(address) {
+  patchBluetooth({ busy: address });
+  try {
+    const data = await requestBluetoothForget(address);
+    bluetoothState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+    return { ok: true };
+  } catch (error) {
+    patchBluetooth({ busy: '' });
+    pushNotification('Bluetooth', 'Could not remove the device', errorText(error), timeLabel());
+    return { ok: false, error: errorText(error) };
+  }
+}
+
+export async function setBluetoothPower(on) {
+  patchBluetooth({ busy: 'power' });
+  try {
+    const data = await requestBluetoothPower(on);
+    bluetoothState.set({ ...data, scanning: false, loading: false, busy: '', error: '' });
+    setToggleValue('Bluetooth', Boolean(data.powered));
+    return { ok: true };
+  } catch (error) {
+    patchBluetooth({ busy: '' });
+    pushNotification('Bluetooth', on ? 'Could not turn Bluetooth on' : 'Could not turn Bluetooth off', errorText(error), timeLabel());
+    return { ok: false, error: errorText(error) };
+  }
 }
 
 function isSystemInfo(value) {
   return Boolean(value) && typeof value === 'object' && typeof value.collectedAt === 'string' && typeof value.host === 'string';
-}
-
-function isWifiNetwork(value) {
-  return (
-    Boolean(value) &&
-    typeof value === 'object' &&
-    typeof value.ssid === 'string' &&
-    typeof value.signal === 'number' &&
-    typeof value.security === 'string'
-  );
 }
 
 function applySystem(system) {
@@ -173,6 +350,7 @@ export function startDeviceRuntime() {
     if (info) applySystem(info);
   };
   loadSystem();
+  void loadVolume();
 
   const loadData = async () => {
     try {
@@ -231,27 +409,18 @@ export function startDeviceRuntime() {
             ? payload.time
             : new Date(event.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
         );
-      } else if (
-        (event.type === 'command.completed' || event.type === 'command.failed') &&
-        wifiRequestId &&
-        event.correlationId === wifiRequestId
-      ) {
-        const result = event.payload?.result;
-        const networks = Array.isArray(result) ? result : result?.networks;
-        if (event.type === 'command.completed' && Array.isArray(networks)) {
-          wifiNetworks.set(networks.filter(isWifiNetwork));
-        } else if (event.type === 'command.failed') {
-          pushNotification(
-            'Wi-Fi',
-            'Scan failed',
-            String(event.payload?.error?.message ?? event.payload?.error ?? 'The scan failed.'),
-            new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
-          );
-        }
-        settleWifiScan();
       }
     },
   });
+
+  // Radios are host state, not bus events: read them once, then refresh the
+  // status line periodically while the shell is visible.
+  void loadWifi();
+  void loadBluetooth();
+  window.setInterval(() => {
+    if (document.hidden) return;
+    void loadWifi();
+  }, 60_000);
 
   let settingsTimer = null;
   const pushSettings = () => {

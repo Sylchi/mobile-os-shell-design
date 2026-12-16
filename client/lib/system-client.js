@@ -21,35 +21,22 @@ export async function setBrightnessPercent(percent) {
   }
 }
 
-/**
- * Hardware seen by orbitd: TPM, security keys, fingerprint readers, serial
- * modules and the `/dev` nodes the override mounted.
- * @param {{refresh?: boolean}} [options]
- */
-export async function fetchHardware({ refresh = false } = {}) {
-  return apiGet(`/api/system/hardware${queryString({ refresh: refresh ? 1 : '' })}`);
+export async function fetchVolume() {
+  try {
+    return await apiGet('/api/system/volume');
+  } catch {
+    return { percent: null };
+  }
 }
 
-export const getDockerStatus = () => apiGet('/api/docker/status');
-export const getContainers = ({ all = true } = {}) =>
-  apiGet(`/api/docker/containers${queryString({ all: all ? 1 : 0 })}`).then((data) => data?.containers ?? []);
-export const getImages = () => apiGet('/api/docker/images').then((data) => data?.images ?? []);
-export const getContainerLogs = (id, tail = 120) =>
-  apiGet(`/api/docker/containers/${encodeURIComponent(id)}/logs${queryString({ tail })}`);
-export const runContainerAction = (id, action) =>
-  apiPost(`/api/docker/containers/${encodeURIComponent(id)}/${encodeURIComponent(action)}`);
-
-export const getContainerdStatus = () => apiGet('/api/containerd/status');
-export const getContainerdNamespaces = () =>
-  apiGet('/api/containerd/namespaces').then((data) => data?.namespaces ?? []);
-export const getContainerdContainers = ({ namespace } = {}) =>
-  apiGet(`/api/containerd/containers${queryString({ namespace })}`).then((data) => data?.containers ?? []);
-export const getContainerdImages = ({ namespace } = {}) =>
-  apiGet(`/api/containerd/images${queryString({ namespace })}`).then((data) => data?.images ?? []);
-export const runContainerdAction = (id, action, { namespace } = {}) =>
-  apiPost(
-    `/api/containerd/containers/${encodeURIComponent(id)}/${encodeURIComponent(action)}${queryString({ namespace })}`,
-  );
+export async function setVolumePercent(percent) {
+  try {
+    const data = await apiPost('/api/system/volume', { percent });
+    return { ok: true, volume: data };
+  } catch (error) {
+    return { ok: false, error: error?.message || 'Volume could not be updated' };
+  }
+}
 
 /* ------------------------------------------------------------- lambdas */
 

@@ -1,10 +1,10 @@
 {
-  "id": "/",
+  "id": "./",
   "name": "Orbit OS — A mobile operating system",
   "short_name": "Orbit OS",
   "description": "A touch-first mobile operating system prototype with a launcher, system controls, and built-in apps.",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#050708",
@@ -12,18 +12,18 @@
   "categories": ["productivity", "utilities"],
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
     },
     {
-      "src": "/icon-light-32x32.png",
+      "src": "./icon-light-32x32.png",
       "sizes": "32x32",
       "type": "image/png"
     },
     {
-      "src": "/apple-icon.png",
+      "src": "./apple-icon.png",
       "sizes": "180x180",
       "type": "image/png",
       "purpose": "any"
@@ -31,7 +31,7 @@
   ],
   "orbit": {
     "accent": "#73b9a2",
-    "wallpaper": "/orbit-wallpaper.png",
+    "wallpaper": "./orbit-wallpaper.png",
     "palette": {
       "sea-glass": "#73b9a2",
       "glacier": "#82a5dc",

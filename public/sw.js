@@ -8,39 +8,66 @@
  * navigation and entry points before that warm pass arrives.
  *
  * Strategy:
- *   - navigation        → network first, cached `/` as the SPA fallback
+ *   - navigation        → network first, cached scope root as the SPA fallback
  *   - shell assets      → network first, cached copy offline
  *   - icon sprite       → network first, cached copy offline
  *   - photo thumbs/avatars → cache first (immutable URLs), capped
- *   - every other /api/ → untouched; the data layer has its own IndexedDB cache
+ *   - every other /api/ → untouched; the data layer has its own local store
  *
  * API JSON is never stored here. That keeps auth, vault and mutation responses
  * out of Cache Storage.
+ *
+ * All cache keys and URLs derive from `self.registration.scope`, so the same
+ * worker runs at `/` next to the Node bridge and under `/<repo>/` on GitHub
+ * Pages.
  */
 
+const SCOPE = new URL(self.registration.scope);
+const BASE_PATH = SCOPE.pathname;
 const SHELL_CACHE = 'orbit-shell-v1';
 const MEDIA_CACHE = 'orbit-media-v1';
-const MAX_MEDIA_ENTRIES = 180;
+const SIGNAL_CACHE = 'orbit-signals-v1';
 
-const CORE = [
-  '/',
-  '/styles.css',
-  '/elements.css',
-  '/manifest.webmanifest',
-  '/icon.svg',
-  '/icon-light-32x32.png',
-  '/icon-dark-32x32.png',
-  '/apple-icon.png',
-  '/orbit-wallpaper.png',
-  '/client/main.js',
-  '/client/os-shell.js',
+/** Resolve a path relative to the worker's scope as an absolute URL. */
+function scopeUrl(relative = '') {
+  return new URL(String(relative).replace(/^\/+/, ''), SCOPE).href;
+}
+
+/** Path inside the worker scope, without a leading slash, or null. */
+function relativePath(pathname) {
+  if (pathname === BASE_PATH) return '';
+  if (!pathname.startsWith(BASE_PATH)) return null;
+  return pathname.slice(BASE_PATH.length).replace(/^\/+/, '');
+}
+
+const CORE_REL = [
+  '',
+  'styles.css',
+  'elements.css',
+  'manifest.webmanifest',
+  'icon.svg',
+  'icons.svg',
+  'icon-light-32x32.png',
+  'icon-dark-32x32.png',
+  'apple-icon.png',
+  'orbit-wallpaper.png',
+  'client/main.js',
+  'client/os-shell.js',
 ];
 
-const SHELL_FILES = new Set(CORE);
-const SHELL_PREFIXES = ['/client/', '/vendor/', '/media/', '/wallpapers/'];
+const SHELL_FILES = new Set(CORE_REL);
+const SHELL_PREFIXES = ['client/', 'vendor/', 'media/', 'wallpapers/'];
 
 function isShellAsset(pathname) {
-  return SHELL_FILES.has(pathname) || SHELL_PREFIXES.some(prefix => pathname.startsWith(prefix));
+  const rel = relativePath(pathname);
+  if (rel === null) return false;
+  return SHELL_FILES.has(rel) || SHELL_PREFIXES.some(prefix => rel.startsWith(prefix));
+}
+
+function apiPath(pathname) {
+  const rel = relativePath(pathname);
+  if (rel === null) return null;
+  return rel.startsWith('api/') || rel === 'api' ? rel : null;
 }
 
 async function fetchWithTimeout(request, timeout = 3000) {
@@ -87,18 +114,18 @@ async function cacheFirst(request) {
 async function pruneMedia(cache) {
   try {
     const keys = await cache.keys();
-    const excess = keys.length - MAX_MEDIA_ENTRIES;
+    const excess = keys.length - 180;
     for (let index = 0; index < excess; index += 1) await cache.delete(keys[index]);
   } catch {
     // Pruning is advisory; a full cache still works.
   }
 }
 
-async function fetchIntoSelf(url) {
-  const response = await fetch(new Request(url, { cache: 'no-cache' }));
+async function fetchIntoSelf(absoluteUrl) {
+  const response = await fetch(new Request(absoluteUrl, { cache: 'no-cache' }));
   if (!response.ok || response.type !== 'basic') return;
   const cache = await caches.open(SHELL_CACHE);
-  await cache.put(url, response);
+  await cache.put(absoluteUrl, response);
 }
 
 async function warm(urls) {
@@ -108,24 +135,30 @@ async function warm(urls) {
   for (const value of Array.isArray(urls) ? urls.slice(0, 500) : []) {
     let url;
     try {
-      url = new URL(value, origin);
+      url = new URL(value, SCOPE);
     } catch {
       continue;
     }
     if (url.origin !== origin) continue;
-    if (url.pathname.startsWith('/api/') && url.pathname !== '/api/icons.svg') continue;
-    const key = `${url.pathname}${url.search}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    allowed.push(key);
+    if (relevantToScope(url.pathname) === false) continue;
+    const rel = relativePath(url.pathname);
+    if (rel === null) continue;
+    if (rel.startsWith('api/') && rel !== 'api/icons.svg') continue;
+    if (seen.has(url.href)) continue;
+    seen.add(url.href);
+    allowed.push(url.href);
   }
   await Promise.all(
-    allowed.map(key =>
-      fetchIntoSelf(key).catch(() => {
+    allowed.map(url =>
+      fetchIntoSelf(url).catch(() => {
         // One missing module should not abort the rest of the shell.
       }),
     ),
   );
+}
+
+function relevantToScope(pathname) {
+  return pathname === BASE_PATH || pathname.startsWith(BASE_PATH);
 }
 
 self.addEventListener('install', event => {
@@ -133,7 +166,8 @@ self.addEventListener('install', event => {
     (async () => {
       const cache = await caches.open(SHELL_CACHE);
       await Promise.all(
-        CORE.map(async url => {
+        CORE_REL.map(async rel => {
+          const url = scopeUrl(rel);
           try {
             const response = await fetch(new Request(url, { cache: 'reload' }));
             if (response.ok) await cache.put(url, response);
@@ -150,7 +184,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(
     (async () => {
-      const keep = new Set([SHELL_CACHE, MEDIA_CACHE]);
+      const keep = new Set([SHELL_CACHE, MEDIA_CACHE, SIGNAL_CACHE]);
       const names = await caches.keys();
       await Promise.all(
         names
@@ -171,6 +205,83 @@ self.addEventListener('message', event => {
   }
 });
 
+/* ---------------------------------------------------- doorbell (Web Push) */
+
+/*
+ * A push is a call or message: the payload is signed JSON that
+ * the page verifies with its contact list. Store it first, then alert, so a
+ * ring that arrives while the app is closed survives until it opens.
+ */
+async function storeSignal(signal) {
+  const cache = await caches.open(SIGNAL_CACHE);
+  const key = scopeUrl(`__orbit_signal__/${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  await cache.put(key, new Response(JSON.stringify(signal), {
+    headers: { 'content-type': 'application/json' },
+  }));
+  return key;
+}
+
+async function announce(signal, key) {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  for (const client of clients) client.postMessage({ type: 'orbit-signal', signal, key });
+}
+
+self.addEventListener('push', event => {
+  event.waitUntil(
+    (async () => {
+      let signal = null;
+      let data = null;
+      try {
+        data = event.data;
+        signal = data ? data.json() : null;
+      } catch {
+        signal = null;
+      }
+      if (!signal || typeof signal !== 'object') {
+        // Tell an open page that a push arrived but carried no usable JSON, so
+        // the transport can be diagnosed without inventing a notification.
+        const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        for (const client of clients) {
+          client.postMessage({
+            type: 'orbit-push-empty',
+            hasData: Boolean(data),
+            bytes: data?.byteLength ?? 0,
+          });
+        }
+        return;
+      }
+      const key = await storeSignal(signal);
+      await announce(signal, key);
+      const isCall = signal.type === 'offer';
+      const icon = scopeUrl('icon.svg');
+      await self.registration.showNotification(isCall ? 'Incoming Orbit call' : 'Orbit signal', {
+        body: isCall ? 'Tap to open the call in People' : `New ${signal.type || 'signal'} in People`,
+        tag: `orbit-${signal.callId || 'signal'}`,
+        renotify: true,
+        icon,
+        badge: icon,
+        data: { callId: signal.callId || null },
+      });
+    })(),
+  );
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  event.waitUntil(
+    (async () => {
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const existing = clients.find(client => new URL(client.url).origin === self.location.origin && client.url.startsWith(SCOPE.href));
+      if (existing) {
+        await existing.focus();
+        existing.postMessage({ type: 'orbit-open-call' });
+        return;
+      }
+      await self.clients.openWindow(new URL('?call=1', SCOPE).href);
+    })(),
+  );
+});
+
 self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;
@@ -185,11 +296,12 @@ self.addEventListener('fetch', event => {
   if (request.headers.has('range')) return;
 
   if (request.mode === 'navigate') {
+    const fallback = scopeUrl('');
     event.respondWith(
-      networkFirst(request, { timeout: 4000, fallback: '/' }).catch(
+      networkFirst(request, { timeout: 4000, fallback }).catch(
         () =>
           new Response(
-            '<!doctype html><meta charset="utf-8"><title>Orbit OS offline</title><body style="font:16px system-ui;background:#090d0f;color:#e6efec;padding:2rem"><h1>Orbit OS is offline</h1><p>Open the shell once with the bridge reachable so it can cache its own modules.</p>',
+            '<!doctype html><meta charset="utf-8"><title>Orbit OS offline</title><body style="font:16px system-ui;background:#090d0f;color:#e6efec;padding:2rem"><h1>Orbit OS is offline</h1><p>Open the shell once while online so it can cache its own modules.</p>',
             { status: 503, headers: { 'content-type': 'text/html; charset=utf-8' } },
           ),
       ),
@@ -197,23 +309,26 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  if (url.pathname === '/api/icons.svg') {
+  const rel = relativePath(url.pathname);
+  if (rel === null) return;
+
+  if (rel === 'api/icons.svg') {
     event.respondWith(networkFirst(request).catch(() => Response.error()));
     return;
   }
 
-  if (url.pathname.startsWith('/api/media/photo-thumb/')) {
+  if (rel.startsWith('api/media/photo-thumb/')) {
     if (url.searchParams.get('size') === 'full') return;
     event.respondWith(cacheFirst(request));
     return;
   }
 
-  if (url.pathname.startsWith('/api/media/avatar/')) {
+  if (rel.startsWith('api/media/avatar/')) {
     event.respondWith(cacheFirst(request));
     return;
   }
 
-  if (url.pathname.startsWith('/api/')) return;
+  if (apiPath(url.pathname)) return;
 
   if (isShellAsset(url.pathname)) {
     event.respondWith(networkFirst(request).catch(() => Response.error()));
