@@ -64,6 +64,19 @@ import {
 } from './browser-ingest.js';
 import { saveBrowserCapture } from './browser-camera.js';
 import {
+  clearServiceLogs,
+  getService,
+  getServiceLogs,
+  listServices,
+  restartService,
+  setServiceEnabled,
+  setServiceInterval,
+  startService,
+  stopService,
+  triggerService,
+  updateServiceConfig,
+} from './service-manager.js';
+import {
   browserTestRunSummary,
   getBrowserTestRun,
   listBrowserTestRuns,
@@ -1154,6 +1167,87 @@ async function handleIngestRequest(method, pathname, body) {
   fail('Not found', 404);
 }
 
+/* -------------------------------------------------------------- services API */
+
+function summarizeServices(services) {
+  const running = services.filter(service => service.status === 'running' || service.status === 'starting').length;
+  const errors = services.filter(service => service.status === 'error' || service.phase === 'error').length;
+  return {
+    total: services.length,
+    running,
+    errors,
+    enabled: services.filter(service => service.desired === 'running').length,
+    runnable: services.filter(service => service.runnable).length,
+  };
+}
+
+async function handleServicesRequest(method, pathname, query, body) {
+  if (pathname === '/api/services') {
+    if (method !== 'GET') fail('Method not allowed', 405);
+    const services = await listServices();
+    return { services, summary: summarizeServices(services), updatedAt: new Date().toISOString() };
+  }
+  const match = pathname.match(
+    /^\/api\/services\/([^/]+?)(?:\/(start|stop|restart|trigger|enabled|interval|config|logs))?$/,
+  );
+  if (!match) fail('Not found', 404);
+  const id = decodeURIComponent(match[1]);
+  const action = match[2] || '';
+
+  if (!action) {
+    if (method !== 'GET') fail('Method not allowed', 405);
+    const service = await getService(id);
+    if (!service) fail('Service not found', 404);
+    return { service };
+  }
+
+  if (action === 'logs') {
+    if (method === 'GET') {
+      const service = await getService(id);
+      if (!service) fail('Service not found', 404);
+      const logs = await getServiceLogs(id, {
+        limit: Number(query.get('limit') || 100),
+        level: query.get('level') || '',
+      });
+      return { logs };
+    }
+    if (method === 'DELETE') {
+      const service = await getService(id);
+      if (!service) fail('Service not found', 404);
+      return clearServiceLogs(id);
+    }
+    fail('Method not allowed', 405);
+  }
+
+  if (method !== 'POST') fail('Method not allowed', 405);
+
+  if (action === 'start') return { service: await startService(id) };
+  if (action === 'stop') {
+    return { service: await stopService(id, { reason: body?.reason || 'manual' }) };
+  }
+  if (action === 'restart') return { service: await restartService(id) };
+  if (action === 'trigger') {
+    const result = await triggerService(id, { reason: body?.reason || 'manual' });
+    return { result, service: await getService(id) };
+  }
+  if (action === 'enabled') {
+    return { service: await setServiceEnabled(id, body?.enabled) };
+  }
+  if (action === 'interval') {
+    return { service: await setServiceInterval(id, body?.intervalMs) };
+  }
+  if (action === 'config') {
+    const patch =
+      body?.config && typeof body.config === 'object' && !Array.isArray(body.config)
+        ? body.config
+        : body?.patch && typeof body.patch === 'object' && !Array.isArray(body.patch)
+          ? body.patch
+          : body;
+    return { service: await updateServiceConfig(id, patch ?? {}) };
+  }
+  fail('Not found', 404);
+}
+
 /* --------------------------------------------------------------- tests API */
 
 async function handleTestsRequest(method, pathname, query) {
@@ -1390,6 +1484,9 @@ export async function handleStaticRequest(path, { method = 'GET', body = {} } = 
     if (pathname === '/api/web' || pathname.startsWith('/api/web/')) {
       return handleWebRequest(verb, pathname);
     }
+    if (pathname === '/api/services' || pathname.startsWith('/api/services/')) {
+      return await handleServicesRequest(verb, pathname, query, payload);
+    }
     if (pathname === '/api/ingest' || pathname.startsWith('/api/ingest/')) {
       return await handleIngestRequest(verb, pathname, payload);
     }
@@ -1428,6 +1525,8 @@ export async function handleStaticRequest(path, { method = 'GET', body = {} } = 
 
 /** Exposed for tests and diagnostics: clears the browser-local database. */
 export async function clearStaticStore() {
+  const { resetServiceManagerForTests } = await import('./service-manager.js');
+  resetServiceManagerForTests();
   const { clearBrowserDb } = await import('./browser-db.js');
   await clearBrowserDb();
   if (typeof localStorage !== 'undefined') {

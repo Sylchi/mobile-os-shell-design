@@ -148,3 +148,23 @@ export const pollGitHubSignIn = id =>
   apiPost('/api/ingest/accounts/github/device/poll', { id });
 export const saveGitHubOAuthClient = clientId =>
   apiPost('/api/ingest/accounts/github/oauth', { clientId });
+
+/* ------------------------------------------------------------------ services */
+
+const servicePath = id => `/api/services/${encodeURIComponent(id)}`;
+
+export const getServices = () => apiGet('/api/services');
+export const getService = id => apiGet(servicePath(id)).then(data => data?.service ?? null);
+export const startService = id => apiPost(`${servicePath(id)}/start`).then(data => data?.service ?? null);
+export const stopService = id => apiPost(`${servicePath(id)}/stop`).then(data => data?.service ?? null);
+export const restartService = id => apiPost(`${servicePath(id)}/restart`).then(data => data?.service ?? null);
+export const triggerService = id => apiPost(`${servicePath(id)}/trigger`);
+export const setServiceEnabled = (id, enabled) =>
+  apiPost(`${servicePath(id)}/enabled`, { enabled }).then(data => data?.service ?? null);
+export const setServiceInterval = (id, intervalMs) =>
+  apiPost(`${servicePath(id)}/interval`, { intervalMs }).then(data => data?.service ?? null);
+export const updateServiceConfig = (id, config) =>
+  apiPost(`${servicePath(id)}/config`, { config }).then(data => data?.service ?? null);
+export const getServiceLogs = (id, { limit = 120, level = '' } = {}) =>
+  apiGet(`${servicePath(id)}/logs${qs({ limit, level })}`).then(data => data?.logs ?? []);
+export const clearServiceLogs = id => apiDelete(`${servicePath(id)}/logs`);

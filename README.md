@@ -52,7 +52,25 @@ Chromium CDP under the same TLS origin so an HTTPS page avoids mixed content
 and Private Network Access blocks. `scripts/pi-kiosk.mjs` is the Pi tty1
 supervisor: it keeps that bridge running, waits for a valid clock and reachable
 Pages host, then launches `cage` + Chromium with CDP on loopback and retries
-with the software renderer after fast GPU/DRM failures. The default relay is
+with the software renderer after fast GPU/DRM failures. It also sets
+`XCURSOR_THEME=capitaine-cursors-dark` (override or install the theme as
+needed); the shell's own mouse cursors are committed PNG/SVG assets under
+`public/cursors/` and referenced by `public/elements.css`.
+
+Raspberry Pi kiosk notes (7" 800x480 DSI touch display, Alpine):
+
+- Add `dtoverlay=vc4-kms-dsi-7inch` under `[pi4]` in boot `usercfg.txt` for
+  DSI output (prevents the rainbow screen).
+- Cage/Chromium need udev input tags: use `eudev` + `xwayland`, remove `mdev`
+  from `sysinit`, and enable the udev OpenRC services.
+- Wi-Fi power toggling uses `rfkill block/unblock wlan` before falling back to
+  `iwctl adapter ... Powered`, because turning the iwd adapter off can crash
+  iwd on brcmfmac. Keep `/usr/share/dbus-1/system-services/net.connman.iwd.service`
+  `Exec` pointed at `/usr/libexec/iwd` and keep
+  `/usr/libexec/dbus-daemon-launch-helper` setuid so `iwctl` can activate iwd
+  after boot or a crash.
+
+The default relay is
 `ws://172.245.67.49:9002` (the `ws-bridge` host with Tor SOCKS); the direct CDP
 default is `http://127.0.0.1:9222`. Browsers block `ws://`/`http://` from an
 HTTPS page, so an HTTPS-hosted shell must point these at TLS-terminated
@@ -68,8 +86,16 @@ In static mode:
   bridge inside the page (`api-client.js` routes there when the mode meta tag
   is present). Data lives in the IndexedDB database `orbit-browser`.
 - `client/lib/browser-db.js` owns the schema (`kv`, `documents`, `events`,
-  `fs_nodes`, `fs_revisions`) with an in-memory fallback when `indexedDB` is
-  unavailable, and per-resource mutation locks.
+  `fs_nodes`, `fs_revisions`, `services`) with an in-memory fallback when
+  `indexedDB` is unavailable, and per-resource mutation locks.
+- `client/lib/service-manager.js` is the IndexedDB-backed service manager used
+  by the Services app and the static API (`/api/services`). The catalog in
+  `service-catalog.js` derives ingestion services from `SOURCES`; each running
+  service gets a dedicated module worker (`client/workers/service-worker.js`)
+  that executes a pipeline loop, streams logs and returns cycle writes. Desired
+  state, config, cursors, run stats and restart policy persist in the `services`
+  store, workers resume on boot, and logs are appended to the unified event log
+  as `log.appended` events with `source: service:<id>`.
 - `client/lib/browser-events.js` is the append-only event log, command log and
   optional cross-tab `BroadcastChannel` fan-out; `bus-client.js` reports it as
   an always-connected bus.

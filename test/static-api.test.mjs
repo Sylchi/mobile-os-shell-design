@@ -8,6 +8,8 @@ globalThis.BroadcastChannel = undefined;
 const { handleStaticRequest, clearStaticStore } = await import('../client/lib/static-api.js');
 const { appendBrowserEvent, subscribeBrowserEvents } = await import('../client/lib/browser-events.js');
 const { dbPut, STORES } = await import('../client/lib/browser-db.js');
+const { setServiceWorkerFactory, resetServiceManagerForTests } = await import('../client/lib/service-manager.js');
+const { createFakeWorkerFactory, waitFor } = await import('./fake-service-worker.mjs');
 
 before(async () => {
   await clearStaticStore();
@@ -420,12 +422,46 @@ test('browser state, logins, vault reveal and cookie jar live in IndexedDB', asy
   );
 });
 
-test('ingestion catalog, toggles, queued runs and GitHub disconnect work locally', async () => {
+test('ingestion catalog, managed service workers, logs and GitHub disconnect work locally', async () => {
+  const factory = createFakeWorkerFactory(({ worker, message, send }) => {
+    const id = message.service?.id ?? worker.info.serviceId;
+    if (message.type === 'start') {
+      const now = new Date().toISOString();
+      send({ type: 'ready', serviceId: id });
+      send({ type: 'phase', serviceId: id, phase: 'running', at: now });
+      send({ type: 'log', serviceId: id, level: 'info', message: 'fake cycle complete', data: { items: 1 }, at: now });
+      send({
+        type: 'cycle',
+        serviceId: id,
+        ok: true,
+        at: now,
+        startedAt: now,
+        state: { cursor: 1 },
+        stats: { items: 1 },
+        note: 'Fake cycle',
+        writes: [],
+      });
+      if (message.runOnce) send({ type: 'stopped', serviceId: id, aborted: false });
+    } else if (message.type === 'stop') {
+      send({ type: 'stopped', serviceId: id, aborted: true });
+    }
+  });
+  setServiceWorkerFactory(factory);
+
   const state = await handleStaticRequest('/api/ingest');
   assert.equal(state.providers.length, 4);
   assert.equal(state.sources.length, 11);
   const wikipedia = state.providers.find(provider => provider.id === 'wikipedia');
   assert.equal(wikipedia.detail, 'Offline article dump');
+  const gmail = state.sources.find(source => source.id === 'google.gmail');
+  assert.equal(gmail.serviceId, 'ingest.google.gmail');
+
+  const services = await handleStaticRequest('/api/services');
+  assert.equal(services.services.length, 11);
+  assert.equal(services.summary.total, 11);
+  assert.equal(services.summary.runnable, 7);
+  assert.equal(services.summary.enabled, 11);
+  assert.equal(services.services.find(service => service.id === 'ingest.google.gmail').alive, false);
 
   const catalog = await handleStaticRequest('/api/ingest/catalog');
   assert.equal(catalog.providers.find(provider => provider.id === 'github').sources.includes('github.fetch'), true);
@@ -435,21 +471,66 @@ test('ingestion catalog, toggles, queued runs and GitHub disconnect work locally
     body: { enabled: false },
   });
   assert.equal(paused.sources.find(source => source.id === 'google.gmail').status, 'paused');
+  assert.equal(paused.sources.find(source => source.id === 'google.gmail').enabled, false);
+
+  const run = await handleStaticRequest('/api/ingest/sources/google.gmail/run', { method: 'POST' });
+  assert.equal(run.started, true);
+  assert.equal(run.queued, false);
+  assert.equal(run.oneShot, true);
+  assert.equal(run.serviceId, 'ingest.google.gmail');
+
+  const finished = await waitFor(async () => {
+    const detail = await handleStaticRequest('/api/services/ingest.google.gmail');
+    return detail.service?.status === 'stopped' && detail.service?.lastSuccessAt ? detail.service : null;
+  });
+  assert.equal(finished.desired, 'stopped');
+  assert.deepEqual(finished.state, { cursor: 1 });
+
+  const serviceLogs = await handleStaticRequest('/api/services/ingest.google.gmail/logs?limit=50');
+  assert.ok(serviceLogs.logs.some(row => row.msg === 'fake cycle complete'));
+  const logEvents = await handleStaticRequest('/api/events?type=log.appended&source=service:ingest.google.gmail');
+  assert.ok(logEvents.events.some(event => event.payload.message === 'fake cycle complete'));
+
+  const cleared = await handleStaticRequest('/api/services/ingest.google.gmail/logs', { method: 'DELETE' });
+  assert.ok(cleared.removed > 0);
+  assert.equal((await handleStaticRequest('/api/services/ingest.google.gmail/logs')).logs.length, 0);
 
   const enabled = await handleStaticRequest('/api/ingest/sources/google.gmail/enabled', {
     method: 'POST',
     body: { enabled: true },
   });
   assert.equal(enabled.sources.find(source => source.id === 'google.gmail').enabled, true);
+  await waitFor(async () => {
+    const detail = await handleStaticRequest('/api/services/ingest.google.gmail');
+    return detail.service?.status === 'running' && detail.service?.phase === 'success' ? detail.service : null;
+  });
+  const afterEnable = await handleStaticRequest('/api/ingest');
+  const gmailSource = afterEnable.sources.find(source => source.id === 'google.gmail');
+  assert.equal(gmailSource.enabled, true);
+  assert.equal(gmailSource.alive, true);
 
-  const run = await handleStaticRequest('/api/ingest/sources/google.gmail/run', { method: 'POST' });
-  assert.equal(run.queued, true);
-  assert.ok(run.correlationId);
-  const after = await handleStaticRequest('/api/ingest');
-  assert.equal(after.sources.find(source => source.id === 'google.gmail').status, 'running');
-  const events = await handleStaticRequest('/api/events?type=command.requested');
-  assert.equal(events.events.some(event => event.correlationId === run.correlationId), true);
+  const stopped = await handleStaticRequest('/api/services/ingest.google.gmail/stop', {
+    method: 'POST',
+    body: { reason: 'test stop' },
+  });
+  assert.equal(stopped.service.status, 'stopped');
+  assert.equal(stopped.service.desired, 'stopped');
 
+  const configured = await handleStaticRequest('/api/services/ingest.github.discover/config', {
+    method: 'POST',
+    body: { config: { perPage: 5 } },
+  });
+  assert.equal(configured.service.config.perPage, 5);
+  const interval = await handleStaticRequest('/api/services/ingest.github.discover/interval', {
+    method: 'POST',
+    body: { intervalMs: 45_000 },
+  });
+  assert.equal(interval.service.intervalMs, 45_000);
+
+  await assert.rejects(
+    () => handleStaticRequest('/api/services/missing.service'),
+    error => error.status === 404,
+  );
   await assert.rejects(
     () => handleStaticRequest('/api/ingest/sources/wiki.articles/run', { method: 'POST' }),
     error => error.status === 400,
@@ -464,6 +545,8 @@ test('ingestion catalog, toggles, queued runs and GitHub disconnect work locally
     method: 'POST',
   });
   assert.equal(disconnected.status, 'not_connected');
+
+  resetServiceManagerForTests();
 });
 
 test('camera captures persist as self-contained Photos documents', async () => {

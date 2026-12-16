@@ -26,9 +26,19 @@ import {
   brightnessNote,
   busOnline,
   clearNotifications,
+  connectBluetoothDevice,
+  connectWifi,
   dateLabel,
+  disconnectBluetoothDevice,
+  disconnectWifi,
   dismissNotification,
+  forgetBluetooth,
+  loadBluetooth,
+  loadWifi,
   notifications,
+  pairBluetooth,
+  scanBluetooth,
+  scanWifi,
   setBluetoothPower,
   setWifiPower,
   startDeviceRuntime,
@@ -55,6 +65,11 @@ export class OsShell extends OrbitElement {
   recentAppIds = [];
   surface = 'home';
   shadeExpanded = false;
+  quickPanel = '';
+  quickMessage = '';
+  quickError = '';
+  wifiTarget = '';
+  wifiPassword = '';
   page = 0;
   search = '';
   context = null;
@@ -146,6 +161,7 @@ export class OsShell extends OrbitElement {
     this.locked = true;
     this.authError = '';
     this.surface = 'home';
+    this.quickPanel = '';
     this.requestUpdate();
     await lockShell();
     this.auth = { ...(this.auth ?? {}), unlocked: false };
@@ -252,6 +268,7 @@ export class OsShell extends OrbitElement {
     this.activeApp = id;
     this.recentAppIds = [id, ...this.recentAppIds.filter(item => item !== id)];
     this.surface = 'home';
+    this.quickPanel = '';
     this.context = null;
     this.aiOpen = false;
     this.requestUpdate();
@@ -260,6 +277,7 @@ export class OsShell extends OrbitElement {
   goHome() {
     this.activeApp = null;
     this.surface = 'home';
+    this.quickPanel = '';
     this.context = null;
     this.requestUpdate();
   }
@@ -276,6 +294,10 @@ export class OsShell extends OrbitElement {
       return;
     }
     if (this.surface === 'shade') {
+      if (this.quickPanel) {
+        this.closeQuickPanel();
+        return;
+      }
       this.surface = 'home';
       this.shadeExpanded = false;
     } else if (this.surface === 'drawer' || this.surface === 'recents' || this.surface === 'edit') {
@@ -409,10 +431,17 @@ export class OsShell extends OrbitElement {
     this.#touchStart = null;
 
     if (this.surface === 'shade') {
+      if (this.quickPanel) {
+        this.requestUpdate();
+        return;
+      }
       if (vertical && dy > 55) this.shadeExpanded = true;
       else if (vertical && dy < -60) {
         if (this.shadeExpanded) this.shadeExpanded = false;
-        else this.surface = 'home';
+        else {
+          this.surface = 'home';
+          this.quickPanel = '';
+        }
       }
       this.requestUpdate();
       return;
@@ -420,6 +449,7 @@ export class OsShell extends OrbitElement {
     if (fromTop && vertical && dy > 85) {
       this.surface = 'shade';
       this.shadeExpanded = dy > start.h * 0.3;
+      this.quickPanel = '';
     } else if (fromBottom && vertical && dy < -70) {
       const held = Date.now() - start.lastMove > 200;
       if (held) {
@@ -557,6 +587,7 @@ export class OsShell extends OrbitElement {
         @click=${() => {
           this.surface = 'shade';
           this.shadeExpanded = false;
+          this.quickPanel = '';
           this.requestUpdate();
         }}
         aria-label="Open notifications and quick settings"
@@ -589,18 +620,380 @@ export class OsShell extends OrbitElement {
     this.requestUpdate();
   }
 
-  async toggleWifi() {
-    const target = !wifiState.get().powered;
-    if (target && toggles.get()['Airplane mode']) setToggleValue('Airplane mode', false);
-    await setWifiPower(target);
+  /* ------------------------------------------- quick Wi-Fi / Bluetooth panels */
+
+  openQuickPanel(kind) {
+    this.quickPanel = kind;
+    this.quickMessage = '';
+    this.quickError = '';
+    this.wifiTarget = '';
+    this.wifiPassword = '';
+    if (kind === 'wifi') void loadWifi();
+    if (kind === 'bluetooth') void loadBluetooth();
     this.requestUpdate();
   }
 
-  async toggleBluetooth() {
-    const target = !bluetoothState.get().powered;
-    if (target && toggles.get()['Airplane mode']) setToggleValue('Airplane mode', false);
-    await setBluetoothPower(target);
+  closeQuickPanel() {
+    this.quickPanel = '';
+    this.quickMessage = '';
+    this.quickError = '';
+    this.wifiTarget = '';
+    this.wifiPassword = '';
     this.requestUpdate();
+  }
+
+  async changeWifiPower(on) {
+    this.quickMessage = '';
+    this.quickError = '';
+    if (on && toggles.get()['Airplane mode']) setToggleValue('Airplane mode', false);
+    const result = await setWifiPower(on);
+    if (!result.ok) this.quickError = result.error || 'Could not change the Wi-Fi radio.';
+    else this.quickMessage = on ? 'Wi-Fi is on.' : 'Wi-Fi is off.';
+    this.requestUpdate();
+  }
+
+  async changeBluetoothPower(on) {
+    this.quickMessage = '';
+    this.quickError = '';
+    if (on && toggles.get()['Airplane mode']) setToggleValue('Airplane mode', false);
+    const result = await setBluetoothPower(on);
+    if (!result.ok) this.quickError = result.error || 'Could not change the Bluetooth radio.';
+    else this.quickMessage = on ? 'Bluetooth is on.' : 'Bluetooth is off.';
+    this.requestUpdate();
+  }
+
+  async scanQuick(kind) {
+    this.quickMessage = '';
+    this.quickError = '';
+    if (kind === 'wifi') await scanWifi();
+    else await scanBluetooth();
+    this.quickMessage = kind === 'wifi' ? 'Wi-Fi scan complete.' : 'Bluetooth scan complete.';
+    this.requestUpdate();
+  }
+
+  async joinQuickNetwork(network, { secure = network.secure } = {}) {
+    if (secure && this.wifiTarget !== network.ssid) {
+      this.wifiTarget = network.ssid;
+      this.wifiPassword = '';
+      this.quickMessage = '';
+      this.quickError = '';
+      this.requestUpdate();
+      return;
+    }
+    this.quickMessage = `Joining ${network.ssid}…`;
+    this.quickError = '';
+    this.requestUpdate();
+    const result = await connectWifi(network.ssid, secure ? this.wifiPassword : undefined);
+    if (result.ok) {
+      this.wifiTarget = '';
+      this.wifiPassword = '';
+      this.quickMessage = `Connected to ${network.ssid}.`;
+    } else {
+      this.quickMessage = '';
+      this.quickError = result.error || `Could not join ${network.ssid}.`;
+    }
+    this.requestUpdate();
+  }
+
+  async disconnectQuickWifi() {
+    this.quickMessage = '';
+    this.quickError = '';
+    const result = await disconnectWifi();
+    if (!result.ok) this.quickError = result.error || 'Could not disconnect.';
+    else this.quickMessage = 'Disconnected from Wi-Fi.';
+    this.requestUpdate();
+  }
+
+  async pairQuickDevice(device) {
+    this.quickMessage = `Pairing ${device.name || device.address}…`;
+    this.quickError = '';
+    this.requestUpdate();
+    const result = await pairBluetooth(device.address);
+    if (result.ok) this.quickMessage = `${device.name || device.address} is paired.`;
+    else {
+      this.quickMessage = '';
+      this.quickError = result.error || `Could not pair ${device.name || device.address}.`;
+    }
+    this.requestUpdate();
+  }
+
+  async toggleQuickDevice(device) {
+    this.quickMessage = '';
+    this.quickError = '';
+    const result = device.connected
+      ? await disconnectBluetoothDevice(device.address)
+      : await connectBluetoothDevice(device.address);
+    if (!result.ok) this.quickError = result.error || 'The device state could not be changed.';
+    else this.quickMessage = device.connected
+      ? `${device.name || device.address} disconnected.`
+      : `${device.name || device.address} connected.`;
+    this.requestUpdate();
+  }
+
+  async forgetQuickDevice(device) {
+    this.quickMessage = '';
+    this.quickError = '';
+    const result = await forgetBluetooth(device.address);
+    if (!result.ok) this.quickError = result.error || 'Could not unpair the device.';
+    else this.quickMessage = `${device.name || device.address} removed.`;
+    this.requestUpdate();
+  }
+
+  renderQuickRadio({ label, iconName, powered, busy, disabled, detail, onToggle }) {
+    return html`
+      <div class=${`quick-radio ${powered ? 'on' : ''}`}>
+        <span class="quick-radio-icon">${icon(iconName, 20)}</span>
+        <span class="setting-copy">
+          <b>${label}</b>
+          <small>${detail}</small>
+        </span>
+        <button
+          class=${`toggle ${powered ? 'on' : ''}`}
+          type="button"
+          role="switch"
+          aria-label=${`${label} power`}
+          aria-checked=${powered ? 'true' : 'false'}
+          ?disabled=${busy || disabled}
+          @click=${onToggle}
+        ><i></i></button>
+      </div>
+    `;
+  }
+
+  renderWifiQuickPanel() {
+    const wifi = wifiState.get();
+    const busy = Boolean(wifi.busy);
+    const connected = wifi.connected;
+    const networks = wifi.networks ?? [];
+    const detail = wifi.powered
+      ? connected
+        ? `Connected to ${connected.ssid}`
+        : 'On · not connected'
+      : 'Off';
+    return html`
+      ${this.renderQuickRadio({
+        label: 'Wi-Fi',
+        iconName: 'wifi',
+        powered: wifi.powered,
+        busy: busy || wifi.scanning,
+        disabled: !wifi.supported,
+        detail,
+        onToggle: () => this.changeWifiPower(!wifi.powered),
+      })}
+      ${wifi.error ? html`<p class="setting-help error">${wifi.error}</p>` : nothing}
+      ${!wifi.powered
+        ? html`<p class="setting-help">Turn on Wi-Fi to scan for and join wireless networks.</p>`
+        : html`
+            ${connected
+              ? html`
+                  <div class="quick-connected">
+                    <span class="radio-badge">${icon('wifi', 17)}</span>
+                    <span class="setting-copy">
+                      <b>${connected.ssid}</b>
+                      <small>
+                        ${connected.ipv4 || 'No IPv4 address'} · ${connected.security || 'Unknown security'}${connected.signal != null
+                          ? ` · ${connected.signal}% signal`
+                          : ''}
+                      </small>
+                    </span>
+                    <button class="selection-pill" ?disabled=${busy} @click=${() => this.disconnectQuickWifi()}>
+                      ${wifi.busy === 'disconnect' ? 'Leaving…' : 'Disconnect'}
+                    </button>
+                  </div>
+                `
+              : nothing}
+            <div class="quick-section-head">
+              <span class="setting-copy">
+                <b>Nearby networks</b>
+                <small>${networks.length ? `${networks.length} network${networks.length === 1 ? '' : 's'} found` : 'Scan to look for networks'}</small>
+              </span>
+              <button class="selection-pill" ?disabled=${busy || wifi.scanning} @click=${() => this.scanQuick('wifi')}>
+                ${wifi.scanning ? 'Scanning…' : 'Scan'}
+              </button>
+            </div>
+            <div class="quick-list">
+              ${networks.length
+                ? networks.map(network => {
+                    const isBusy = wifi.busy === network.ssid;
+                    const prompting = this.wifiTarget === network.ssid;
+                    return html`
+                      <div class=${`radio-row ${network.connected ? 'connected' : ''}`}>
+                        <span class="radio-badge">${icon(network.secure ? 'lock' : 'wifi', 16)}</span>
+                        <span class="setting-copy">
+                          <b>${network.ssid}</b>
+                          <small>
+                            ${network.security}${network.signal != null ? ` · ${network.signal}% signal` : ''}${network.known ? ' · saved' : ''}
+                          </small>
+                        </span>
+                        ${network.connected
+                          ? html`<span class="radio-state">${icon('check', 14)} Connected</span>`
+                          : prompting
+                            ? nothing
+                            : html`
+                                <button class="selection-pill" ?disabled=${busy} @click=${() => this.joinQuickNetwork(network)}>
+                                  ${isBusy ? 'Joining…' : 'Connect'}
+                                </button>
+                              `}
+                        ${prompting && !network.connected
+                          ? html`
+                              <form
+                                class="radio-join"
+                                @submit=${event => {
+                                  event.preventDefault();
+                                  void this.joinQuickNetwork(network);
+                                }}
+                              >
+                                <label>
+                                  <span>Password for ${network.ssid}</span>
+                                  <input
+                                    type="password"
+                                    autocomplete="current-password"
+                                    placeholder="Enter the network passphrase"
+                                    .value=${this.wifiPassword}
+                                    @input=${event => {
+                                      this.wifiPassword = event.target.value;
+                                    }}
+                                  />
+                                </label>
+                                <span class="radio-actions">
+                                  <button
+                                    class="selection-pill"
+                                    type="button"
+                                    ?disabled=${busy}
+                                    @click=${() => {
+                                      this.wifiTarget = '';
+                                      this.wifiPassword = '';
+                                      this.requestUpdate();
+                                    }}
+                                  >Cancel</button>
+                                  <button class="selection-pill primary" type="submit" ?disabled=${busy}>
+                                    ${isBusy ? 'Joining…' : 'Join network'}
+                                  </button>
+                                </span>
+                              </form>
+                            `
+                          : nothing}
+                      </div>
+                    `;
+                  })
+                : html`<p class="setting-help">No networks found yet. Make sure Wi-Fi is on, then tap Scan.</p>`}
+            </div>
+            ${toggles.get()['Airplane mode']
+              ? html`<p class="setting-help">Airplane mode is on; turning Wi-Fi on disables it.</p>`
+              : nothing}
+          `}
+    `;
+  }
+
+  renderBluetoothQuickPanel() {
+    const bt = bluetoothState.get();
+    const busy = Boolean(bt.busy);
+    const paired = (bt.devices ?? []).filter(device => device.paired || device.connected);
+    const nearby = (bt.devices ?? []).filter(device => !device.paired && !device.connected);
+    const connected = paired.find(device => device.connected);
+    const detail = bt.powered
+      ? connected
+        ? `Connected to ${connected.name}`
+        : paired.length
+          ? `${paired.length} paired device${paired.length === 1 ? '' : 's'}`
+          : 'On · no paired devices'
+      : 'Off';
+    const deviceRow = device => {
+      const isBusy = bt.busy === device.address;
+      const pairedDevice = device.paired || device.connected;
+      return html`
+        <div class="radio-row">
+          <span class="radio-badge">${icon(device.icon || 'bluetooth', 16)}</span>
+          <span class="setting-copy">
+            <b>${device.name || device.address}</b>
+            <small>${device.address}${device.connected ? ' · connected' : device.paired ? ' · paired' : ' · available'}</small>
+          </span>
+          <span class="radio-actions">
+            ${pairedDevice
+              ? html`
+                  <button class="selection-pill" ?disabled=${busy} @click=${() => this.toggleQuickDevice(device)}>
+                    ${isBusy ? 'Working…' : device.connected ? 'Disconnect' : 'Connect'}
+                  </button>
+                  <button class="selection-pill danger" ?disabled=${busy} @click=${() => this.forgetQuickDevice(device)}>Unpair</button>
+                `
+              : html`
+                  <button class="selection-pill" ?disabled=${busy} @click=${() => this.pairQuickDevice(device)}>
+                    ${isBusy ? 'Pairing…' : 'Pair'}
+                  </button>
+                `}
+          </span>
+        </div>
+      `;
+    };
+    return html`
+      ${this.renderQuickRadio({
+        label: 'Bluetooth',
+        iconName: 'bluetooth',
+        powered: bt.powered,
+        busy: busy || bt.scanning,
+        disabled: !bt.supported,
+        detail,
+        onToggle: () => this.changeBluetoothPower(!bt.powered),
+      })}
+      ${bt.error ? html`<p class="setting-help error">${bt.error}</p>` : nothing}
+      ${bt.adapter && bt.powered
+        ? html`<p class="setting-help">Adapter: ${bt.adapter.alias || bt.adapter.name || bt.adapter.address} · ${bt.adapter.address}</p>`
+        : nothing}
+      ${!bt.powered
+        ? html`<p class="setting-help">Turn on Bluetooth to pair and connect devices.</p>`
+        : html`
+            <div class="quick-section-head">
+              <span class="setting-copy">
+                <b>Bluetooth devices</b>
+                <small>Paired devices stay bonded; nearby devices can be paired here.</small>
+              </span>
+              <button class="selection-pill" ?disabled=${busy || bt.scanning} @click=${() => this.scanQuick('bluetooth')}>
+                ${bt.scanning ? 'Searching…' : 'Scan'}
+              </button>
+            </div>
+            <div class="quick-list">
+              ${paired.length
+                ? html`<div class="quick-group-title">Paired</div>${paired.map(deviceRow)}`
+                : nothing}
+              ${nearby.length
+                ? html`<div class="quick-group-title">Available nearby</div>${nearby.map(deviceRow)}`
+                : nothing}
+              ${!paired.length && !nearby.length
+                ? html`<p class="setting-help">No Bluetooth devices found. Tap Scan to search for nearby devices.</p>`
+                : nothing}
+            </div>
+          `}
+    `;
+  }
+
+  renderQuickPanel() {
+    const kind = this.quickPanel;
+    if (!kind) return nothing;
+    const title = kind === 'wifi' ? 'Wi-Fi' : 'Bluetooth';
+    return html`
+      <section class="quick-panel" aria-label=${`${title} controls`}>
+        <div class="quick-panel-head">
+          <button class="quick-panel-back" @click=${() => this.closeQuickPanel()}>
+            ${icon('chevron-left', 18)}<span>Back</span>
+          </button>
+          <b>${title}</b>
+          <button
+            class="quick-panel-done"
+            @click=${() => {
+              this.quickPanel = '';
+              this.surface = 'home';
+              this.shadeExpanded = false;
+              this.requestUpdate();
+            }}
+          >Done</button>
+        </div>
+        ${this.quickError ? html`<p class="quick-feedback error">${this.quickError}</p>` : nothing}
+        ${this.quickMessage ? html`<p class="quick-feedback">${this.quickMessage}</p>` : nothing}
+        <div class="quick-panel-scroll">
+          ${kind === 'wifi' ? this.renderWifiQuickPanel() : this.renderBluetoothQuickPanel()}
+        </div>
+      </section>
+    `;
   }
 
   /** One line under a quick tile that says what the switch actually does. */
@@ -938,136 +1331,150 @@ export class OsShell extends OrbitElement {
     const currentToggles = toggles.get();
     const quiet = Boolean(currentToggles['Do not disturb']);
     return html`
-      <div class=${`shade-screen ${this.shadeExpanded ? 'expanded' : ''}`}>
+      <div class=${`shade-screen ${this.shadeExpanded ? 'expanded' : ''} ${this.quickPanel ? 'panel-open' : ''}`}>
         <div class="shade-handle" @click=${() => {
           this.shadeExpanded = !this.shadeExpanded;
           this.requestUpdate();
         }}><span></span></div>
-        <div class="shade-heading">
-          <div><strong>${time.get()}</strong><span>${dateLabel.get()}</span></div>
-          <div class="shade-actions">
-            <button @click=${() => this.launch('settings')} aria-label="Settings">${icon('settings', 20)}</button>
-            <button @click=${() => this.lockDevice()} aria-label="Lock device">${icon('lock', 18)}</button>
-          </div>
-        </div>
-        <div class="quick-grid">
-          ${quickItems.slice(0, this.shadeExpanded ? 8 : 4).map(({ label, icon: name }) => {
-            const on = this.quickEnabled(label, currentToggles);
-            const busy = this.quickBusy(label);
-            const detail = this.quickDetail(label, on);
-            const handle = () => {
-              if (label === 'Wi-Fi') return this.toggleWifi();
-              if (label === 'Bluetooth') return this.toggleBluetooth();
-              if (label === 'Airplane mode') return this.toggleAirplane();
-              if (label === 'Dark') {
-                toggleQuick('Dark');
-                themeLight.set(on);
-                return undefined;
-              }
-              toggleQuick(label);
-              return undefined;
-            };
-            return html`
-              <button
-                class=${`quick-tile ${on ? 'enabled' : ''} ${busy ? 'busy' : ''}`}
-                ?disabled=${busy}
-                aria-pressed=${on ? 'true' : 'false'}
-                aria-label=${`${label}: ${detail}`}
-                @click=${handle}
-              >
-                <span>${icon(name, 19)}</span><b>${label}</b><small>${busy ? 'Working…' : detail}</small>
-              </button>
-            `;
-          })}
-        </div>
-        <div class="shade-sliders">
-          <div>
-            ${icon('sun', 16)}
-            <input
-              aria-label="Brightness"
-              type="range"
-              min="1"
-              max="100"
-              .value=${String(brightness.get())}
-              @input=${event => applyBrightness(Number(event.target.value))}
-            />
-            <span>${brightness.get()}%</span>
-          </div>
-          ${brightnessNote.get() ? html`<small class="system-note">${brightnessNote.get()}</small>` : nothing}
-          <small class="system-note">${busOnline.get() ? 'Mongo bus connected' : 'Mongo bus offline'}${localMirror.get().pending > 0 ? ` · ${localMirror.get().pending} queued locally` : ''}</small>
-          <div>
-            ${icon('volume-2', 16)}
-            <input
-              aria-label="Volume"
-              type="range"
-              min="0"
-              max="100"
-              .value=${String(volume.get() ?? 0)}
-              ?disabled=${volume.get() == null}
-              @input=${event => applyVolume(Number(event.target.value))}
-            />
-            <span>${volume.get() == null ? '—' : `${volume.get()}%`}</span>
-          </div>
-          ${volumeNote.get() ? html`<small class="system-note">${volumeNote.get()}</small>` : nothing}
-        </div>
-        <div class="notification-heading">
-          <b>Notifications</b>
-          <button @click=${() => (list.length ? clearNotifications() : this.launch('settings'))}>
-            ${list.length ? 'Clear all' : 'Manage'}
-          </button>
-        </div>
-        <div class="notifications-list">
-          ${!allow
-            ? html`<div class="notifications-empty">Notifications are turned off in Settings.</div>`
-            : quiet
-              ? html`<div class="notifications-empty">Do not disturb is on. New alerts are hidden.</div>`
-              : list.length
-                ? list.map(
-                    note => html`
-                      <div
-                        class=${`notification ${this.noticeExpanded === note.id ? 'notification-open' : ''}`}
-                        @click=${() => {
-                          this.noticeExpanded = this.noticeExpanded === note.id ? null : note.id;
-                          this.requestUpdate();
-                        }}
-                      >
-                        <span class="notification-icon">${icon(note.icon ?? 'info-circle', 16)}</span>
-                        <div class="flex-1">
-                          <div class="notification-meta"><b>${note.app}</b><small>${note.time}</small></div>
-                          <strong>${note.title}</strong>
-                          <p>${note.text}</p>
-                          ${this.noticeExpanded === note.id
-                            ? html`
-                                <div class="notification-actions">
-                                  <button>Reply</button>
-                                  <button @click=${event => {
-                                    event.stopPropagation();
-                                    dismissNotification(note.id);
-                                  }}>Dismiss</button>
-                                </div>
-                              `
-                            : nothing}
-                        </div>
+        ${this.quickPanel
+          ? this.renderQuickPanel()
+          : html`
+              <div class="shade-heading">
+                <div><strong>${time.get()}</strong><span>${dateLabel.get()}</span></div>
+                <div class="shade-actions">
+                  <button @click=${() => this.launch('settings')} aria-label="Settings">${icon('settings', 20)}</button>
+                  <button @click=${() => this.lockDevice()} aria-label="Lock device">${icon('lock', 18)}</button>
+                </div>
+              </div>
+              <div class="shade-body">
+                <div class="shade-controls">
+                  <div class="quick-grid">
+                    ${quickItems.slice(0, this.shadeExpanded ? 8 : 4).map(({ label, icon: name }) => {
+                      const on = this.quickEnabled(label, currentToggles);
+                      const busy = this.quickBusy(label);
+                      const detail = this.quickDetail(label, on);
+                      const opensPanel = label === 'Wi-Fi' || label === 'Bluetooth';
+                      const handle = () => {
+                        if (label === 'Wi-Fi') return this.openQuickPanel('wifi');
+                        if (label === 'Bluetooth') return this.openQuickPanel('bluetooth');
+                        if (label === 'Airplane mode') return this.toggleAirplane();
+                        if (label === 'Dark') {
+                          toggleQuick('Dark');
+                          themeLight.set(on);
+                          return undefined;
+                        }
+                        toggleQuick(label);
+                        return undefined;
+                      };
+                      return html`
                         <button
-                          class="notification-dismiss"
-                          @click=${event => {
-                            event.stopPropagation();
-                            dismissNotification(note.id);
-                          }}
-                          aria-label="Dismiss notification"
-                        >${icon('x', 15)}</button>
-                      </div>
-                    `,
-                  )
-                : html`<div class="notifications-empty">You&apos;re all caught up.</div>`}
-        </div>
-        <div class="shade-footer">
-          <span>Manage</span>
-          <button @click=${() => {
-            this.surface = 'home';
-            this.requestUpdate();
-          }}>Done</button>
-        </div>
+                          class=${`quick-tile ${on ? 'enabled' : ''} ${busy ? 'busy' : ''} ${opensPanel ? 'quick-tile-panel' : ''}`}
+                          ?disabled=${busy}
+                          aria-pressed=${on ? 'true' : 'false'}
+                          aria-haspopup=${opensPanel ? 'dialog' : nothing}
+                          aria-label=${`${label}: ${detail}${opensPanel ? ' — open controls' : ''}`}
+                          @click=${handle}
+                        >
+                          <span>${icon(name, 19)}</span><b>${label}</b><small>${busy ? 'Working…' : detail}</small>
+                        </button>
+                      `;
+                    })}
+                  </div>
+                  <div class="shade-sliders">
+                    <div>
+                      ${icon('sun', 16)}
+                      <input
+                        aria-label="Brightness"
+                        type="range"
+                        min="1"
+                        max="100"
+                        .value=${String(brightness.get())}
+                        @input=${event => applyBrightness(Number(event.target.value))}
+                      />
+                      <span>${brightness.get()}%</span>
+                    </div>
+                    ${brightnessNote.get() ? html`<small class="system-note">${brightnessNote.get()}</small>` : nothing}
+                    <small class="system-note">${busOnline.get() ? 'Mongo bus connected' : 'Mongo bus offline'}${localMirror.get().pending > 0 ? ` · ${localMirror.get().pending} queued locally` : ''}</small>
+                    <div>
+                      ${icon('volume-2', 16)}
+                      <input
+                        aria-label="Volume"
+                        type="range"
+                        min="0"
+                        max="100"
+                        .value=${String(volume.get() ?? 0)}
+                        ?disabled=${volume.get() == null}
+                        @input=${event => applyVolume(Number(event.target.value))}
+                      />
+                      <span>${volume.get() == null ? '—' : `${volume.get()}%`}</span>
+                    </div>
+                    ${volumeNote.get() ? html`<small class="system-note">${volumeNote.get()}</small>` : nothing}
+                  </div>
+                </div>
+                <div class="shade-notifications">
+                  <div class="notification-heading">
+                    <b>Notifications</b>
+                    <button @click=${() => (list.length ? clearNotifications() : this.launch('settings'))}>
+                      ${list.length ? 'Clear all' : 'Manage'}
+                    </button>
+                  </div>
+                  <div class="notifications-list">
+                    ${!allow
+                      ? html`<div class="notifications-empty">Notifications are turned off in Settings.</div>`
+                      : quiet
+                        ? html`<div class="notifications-empty">Do not disturb is on. New alerts are hidden.</div>`
+                        : list.length
+                          ? list.map(
+                              note => html`
+                                <div
+                                  class=${`notification ${this.noticeExpanded === note.id ? 'notification-open' : ''}`}
+                                  @click=${() => {
+                                    this.noticeExpanded = this.noticeExpanded === note.id ? null : note.id;
+                                    this.requestUpdate();
+                                  }}
+                                >
+                                  <span class="notification-icon">${icon(note.icon ?? 'info-circle', 16)}</span>
+                                  <div class="flex-1">
+                                    <div class="notification-meta"><b>${note.app}</b><small>${note.time}</small></div>
+                                    <strong>${note.title}</strong>
+                                    <p>${note.text}</p>
+                                    ${this.noticeExpanded === note.id
+                                      ? html`
+                                          <div class="notification-actions">
+                                            <button>Reply</button>
+                                            <button @click=${event => {
+                                              event.stopPropagation();
+                                              dismissNotification(note.id);
+                                            }}>Dismiss</button>
+                                          </div>
+                                        `
+                                      : nothing}
+                                  </div>
+                                  <button
+                                    class="notification-dismiss"
+                                    @click=${event => {
+                                      event.stopPropagation();
+                                      dismissNotification(note.id);
+                                    }}
+                                    aria-label="Dismiss notification"
+                                  >${icon('x', 15)}</button>
+                                </div>
+                              `,
+                            )
+                          : html`<div class="notifications-empty">You&apos;re all caught up.</div>`}
+                  </div>
+                  <div class="shade-footer">
+                    <span>Manage</span>
+                    <button @click=${() => {
+                      this.surface = 'home';
+                      this.shadeExpanded = false;
+                      this.quickPanel = '';
+                      this.requestUpdate();
+                    }}>Done</button>
+                  </div>
+                </div>
+              </div>
+            `}
       </div>
     `;
   }

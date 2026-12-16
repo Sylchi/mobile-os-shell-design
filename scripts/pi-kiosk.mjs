@@ -98,6 +98,8 @@ async function runOnce({ software }) {
     XDG_CACHE_HOME: `${STATE_DIR}/cache`,
     XDG_DATA_HOME: `${STATE_DIR}/data`,
     XDG_SESSION_TYPE: 'wayland',
+    XCURSOR_THEME: process.env.XCURSOR_THEME || 'capitaine-cursors-dark',
+    XCURSOR_SIZE: process.env.XCURSOR_SIZE || '24',
     WLR_BACKENDS: 'drm,libinput',
     ...(software ? { WLR_RENDERER: 'pixman' } : {}),
   };

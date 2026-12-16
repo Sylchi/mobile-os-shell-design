@@ -23,7 +23,7 @@
 
 const SCOPE = new URL(self.registration.scope);
 const BASE_PATH = SCOPE.pathname;
-const SHELL_CACHE = 'orbit-shell-v1';
+const SHELL_CACHE = 'orbit-shell-v2';
 const MEDIA_CACHE = 'orbit-media-v1';
 const SIGNAL_CACHE = 'orbit-signals-v1';
 
@@ -50,12 +50,16 @@ const CORE_REL = [
   'icon-dark-32x32.png',
   'apple-icon.png',
   'orbit-wallpaper.png',
+  'cursors/arrow.png',
+  'cursors/pointer.png',
+  'cursors/text.png',
+  'cursors/not-allowed.png',
   'client/main.js',
   'client/os-shell.js',
 ];
 
 const SHELL_FILES = new Set(CORE_REL);
-const SHELL_PREFIXES = ['client/', 'vendor/', 'media/', 'wallpapers/'];
+const SHELL_PREFIXES = ['client/', 'vendor/', 'media/', 'wallpapers/', 'cursors/'];
 
 function isShellAsset(pathname) {
   const rel = relativePath(pathname);

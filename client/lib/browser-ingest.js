@@ -2,19 +2,21 @@
  * Browser-owned Accounts/ingestion state for the static shell.
  *
  * The pipeline catalog is shared with the Node runners
- * (`client/lib/ingest-registry.js`). Runtime state lives in IndexedDB under
- * the `documents` store:
+ * (`client/lib/ingest-registry.js`) and with the IndexedDB-backed service
+ * manager (`service-manager.js`). Runtime state lives in IndexedDB:
  *
+ *   - `services`         managed service definitions, desired state, cursors,
+ *                        stats, errors and worker status
  *   - `ingest_accounts`  provider account metadata (never secrets)
- *   - `ingest_sources`   per-source enabled flag + last run status
  *   - `secrets`          GitHub token / OAuth client id (like the Node vault)
  *   - `ingest_oauth_states` pending GitHub device-flow sign-ins
+ *   - `ingest_sources`   legacy per-source flags, migrated into `services`
  *
  * Counts are computed directly from the browser-local collections so the
  * Accounts screen reflects what this device actually holds. GitHub token /
- * device-flow operations talk to github.com directly from the page; sources
- * that need a background runner queue a `command.requested` event for a
- * browser worker instead of spawning a host process.
+ * device-flow operations talk to github.com directly from the page; pipeline
+ * runs go through the service manager, which owns long-lived browser workers
+ * and records logs into the unified append-only event log.
  */
 import { STORES, dbDelete, dbGetAll, dbPut, mutate } from './browser-db.js';
 import {
@@ -24,9 +26,13 @@ import {
   getSource,
   sourcesFor,
 } from './ingest-registry.js';
-import { requestBrowserCommand } from './browser-events.js';
-
-const STALL_MS = 30 * 60 * 1000;
+import {
+  ensureServiceManager,
+  listServices,
+  serviceIdForSource,
+  setServiceEnabled,
+  triggerService,
+} from './service-manager.js';
 const TOKEN_URL = 'https://github.com/settings/tokens/new?description=Orbit%20Shell&scopes=repo%2Cread%3Auser';
 const DEVICE_CODE_URL = 'https://github.com/login/device/code';
 const ACCESS_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -294,15 +300,43 @@ async function providerState(provider, account, count, error) {
   };
 }
 
+function statusFromService(service) {
+  if (!service) return {};
+  let state = 'idle';
+  if (service.status === 'error' || service.phase === 'error') state = 'error';
+  else if (service.status === 'starting' || (service.status === 'running' && service.phase === 'running')) {
+    state = 'running';
+  } else if (service.desired !== 'running' && service.status === 'stopped') state = 'paused';
+  else if (service.lastSuccessAt) state = 'ok';
+  return {
+    state,
+    lastRunAt: service.lastRunAt ?? null,
+    lastAttemptAt: service.lastAttemptAt ?? null,
+    lastSuccessAt: service.lastSuccessAt ?? null,
+    lastError: service.lastError ?? null,
+    lastErrorAt: service.lastErrorAt ?? null,
+    note: service.note ?? null,
+    stats: service.stats ?? null,
+    lastHeartbeatAt: service.lastHeartbeatAt ?? null,
+    nextRunAt: service.nextRunAt ?? null,
+    runCount: service.runCount ?? 0,
+    errorCount: service.errorCount ?? 0,
+    restartCount: service.restartCount ?? 0,
+    phase: service.phase ?? 'idle',
+    alive: Boolean(service.alive),
+  };
+}
+
 /** Full ingestion snapshot for the Accounts app. */
 export async function getIngestion() {
-  const [accounts, sourceRows, counts] = await Promise.all([
+  await ensureServiceManager();
+  const [accounts, services, counts] = await Promise.all([
     listCollection('ingest_accounts'),
-    listCollection('ingest_sources'),
+    listServices(),
     collectionCounts(),
   ]);
   const accountMap = Object.fromEntries(accounts.map(row => [row.provider ?? row.id, row]));
-  const statusMap = Object.fromEntries(sourceRows.map(row => [row.id, row]));
+  const serviceMap = Object.fromEntries(services.map(row => [row.sourceId, row]));
 
   const sourceCounts = Object.fromEntries(SOURCES.map(source => [source.id, countSource(counts, source)]));
   const providerCounts = {};
@@ -314,10 +348,10 @@ export async function getIngestion() {
   for (const provider of PROVIDERS) {
     let newest = null;
     for (const source of sourcesFor(provider.id)) {
-      const status = statusMap[source.id]?.status;
-      if (status?.state !== 'error' || !status.lastErrorAt) continue;
-      if (!newest || String(status.lastErrorAt) > String(newest.at)) {
-        newest = { at: status.lastErrorAt, error: status.lastError };
+      const service = serviceMap[source.id];
+      if (!service || (service.status !== 'error' && service.phase !== 'error') || !service.lastErrorAt) continue;
+      if (!newest || String(service.lastErrorAt) > String(newest.at)) {
+        newest = { at: service.lastErrorAt, error: service.lastError };
       }
     }
     providerErrors[provider.id] = newest?.error ?? null;
@@ -333,16 +367,9 @@ export async function getIngestion() {
 
   const localPhotos = (await listCollection('photos')).filter(row => row.hasLocal).length;
   const sources = SOURCES.map(source => {
-    const row = statusMap[source.id];
-    const rawStatus = row?.status ?? {};
-    const stalled =
-      rawStatus.state === 'running' &&
-      rawStatus.lastRunAt &&
-      Date.now() - new Date(rawStatus.lastRunAt).getTime() > STALL_MS;
-    const status = stalled
-      ? { ...rawStatus, state: 'error', lastError: 'The last run stopped responding. Try again or check the runner log.' }
-      : rawStatus;
-    const isOn = row?.enabled === undefined ? source.defaultEnabled !== false : row.enabled !== false;
+    const service = serviceMap[source.id] ?? null;
+    const status = statusFromService(service);
+    const isOn = service ? service.desired === 'running' : source.defaultEnabled !== false;
     const count = sourceCounts[source.id] ?? 0;
     const provider = providerMap[source.provider] ?? { status: 'idle' };
     return {
@@ -354,6 +381,7 @@ export async function getIngestion() {
       kind: source.kind,
       runner: source.runner,
       runnable: source.runnable,
+      serviceId: service?.id ?? serviceIdForSource(source.id),
       enabled: isOn,
       count,
       status: sourceState(source, isOn, status, count, provider, Boolean(providerErrors[source.provider])),
@@ -363,6 +391,13 @@ export async function getIngestion() {
       lastErrorAt: status.lastErrorAt ?? null,
       note: status.note ?? null,
       stats: status.stats ?? null,
+      phase: status.phase ?? 'idle',
+      alive: Boolean(status.alive),
+      intervalMs: service?.intervalMs ?? null,
+      runCount: status.runCount ?? 0,
+      errorCount: status.errorCount ?? 0,
+      restartCount: status.restartCount ?? 0,
+      nextRunAt: status.nextRunAt ?? null,
       ...(source.id === 'google.photos' ? { localCount: localPhotos } : {}),
     };
   }).sort((a, b) => (getSource(a.id)?.order ?? 0) - (getSource(b.id)?.order ?? 0));
@@ -400,22 +435,7 @@ export async function setIngestionEnabled(id, enabled) {
   const source = getSource(id);
   if (!source) fail('Unknown ingestion source', 400);
   if (typeof enabled !== 'boolean') fail('A boolean `enabled` field is required', 400);
-  const now = new Date().toISOString();
-  await mutate('ingest', async () => {
-    const previous = await getDoc('ingest_sources', id);
-    await putDoc('ingest_sources', id, {
-      ...previous,
-      id,
-      enabled,
-      status: {
-        ...(previous?.status ?? {}),
-        state: enabled ? 'idle' : 'paused',
-        note: enabled ? 'Enabled' : 'Paused',
-        updatedAt: now,
-      },
-      updatedAt: now,
-    });
-  });
+  await setServiceEnabled(serviceIdForSource(id), enabled);
   return getIngestion();
 }
 
@@ -423,26 +443,18 @@ export async function runIngestion(id) {
   const source = getSource(id);
   if (!source) fail('Unknown ingestion source', 400);
   if (!source.runnable) fail('This pipeline cannot be started from the app.', 400);
-  const now = new Date().toISOString();
-  const command = await requestBrowserCommand('ingest.run', { id, provider: source.provider }, { source: 'accounts' });
-  await mutate('ingest', async () => {
-    const previous = await getDoc('ingest_sources', id);
-    await putDoc('ingest_sources', id, {
-      ...previous,
-      id,
-      enabled: previous?.enabled,
-      status: {
-        ...(previous?.status ?? {}),
-        state: 'running',
-        lastRunAt: now,
-        note: 'Queued for a browser worker',
-        correlationId: command.correlationId,
-        updatedAt: now,
-      },
-      updatedAt: now,
-    });
-  });
-  return { id, started: true, queued: true, correlationId: command.correlationId };
+  const result = await triggerService(serviceIdForSource(source.id), { reason: 'accounts run' });
+  if (!result.started) {
+    fail(result.error || 'The ingestion worker could not start.', 503, 'SERVICE_START_FAILED');
+  }
+  return {
+    id: source.id,
+    started: true,
+    queued: false,
+    serviceId: result.serviceId,
+    oneShot: Boolean(result.oneShot),
+    triggered: Boolean(result.triggered),
+  };
 }
 
 /* ---------------------------------------------------------- accounts */

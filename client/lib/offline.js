@@ -17,7 +17,12 @@ const SW_URL = new URL('../../sw.js', import.meta.url);
 const SW_SCOPE = new URL('../../', import.meta.url);
 
 function resourceUrls() {
-  const urls = new Set([new URL('./', location.href).href, new URL('../../icons.svg', import.meta.url).href]);
+  const urls = new Set([
+    new URL('./', location.href).href,
+    new URL('../../icons.svg', import.meta.url).href,
+    // Dedicated workers are not listed in the page's Resource Timing entries.
+    new URL('../workers/service-worker.js', import.meta.url).href,
+  ]);
   if (typeof performance !== 'undefined') {
     for (const entry of performance.getEntriesByType('resource')) {
       try {
