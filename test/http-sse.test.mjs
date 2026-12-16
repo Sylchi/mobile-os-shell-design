@@ -9,7 +9,7 @@ import { MongoClient } from 'mongodb';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_DB = `os_shell_test_http_${process.pid}_${Date.now()}`;
 const MONGO_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/?replicaSet=rs0';
-const MSR = path.join(ROOT, 'bin', 'msr');
+const MSR = process.execPath;
 
 let server;
 let baseUrl = '';

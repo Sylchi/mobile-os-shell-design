@@ -1,4 +1,3 @@
-import * as std from 'qjs:std';
 import { DB, Secrets } from "./db.js";
 import { GitHubAPI } from "./github.js";
 import { Indexer, discoverRepos } from "./indexer.js";
@@ -18,28 +17,28 @@ import { isSourceEnabled, recordStatus } from "./status.js";
  */
 
 /** @type {string} Active runner mode. */
-const MODE = ((std.getenv('GITHUB_MODE')) || "both");
+const MODE = ((process.env.GITHUB_MODE) || "both");
 
 /** @type {number} Discovery batch size. */
-const DISCOVER_BATCH = Number((std.getenv('DISCOVER_BATCH')) || 2000);
+const DISCOVER_BATCH = Number((process.env.DISCOVER_BATCH) || 2000);
 
 /** @type {number} Fetch batch size. */
-const FETCH_BATCH = Number((std.getenv('FETCH_BATCH')) || 100);
+const FETCH_BATCH = Number((process.env.FETCH_BATCH) || 100);
 
 /** @type {number} Fetch concurrency. */
-const FETCH_CONCURRENCY = Math.max(1, Number((std.getenv('FETCH_CONCURRENCY')) || 2));
+const FETCH_CONCURRENCY = Math.max(1, Number((process.env.FETCH_CONCURRENCY) || 2));
 
 /** @type {number} Seed batch size. */
-const SEED_BATCH = Number((std.getenv('SEED_BATCH')) || 500);
+const SEED_BATCH = Number((process.env.SEED_BATCH) || 500);
 
 /** @type {number} Metadata batch size. */
-const METADATA_BATCH = Number((std.getenv('METADATA_BATCH')) || 1000);
+const METADATA_BATCH = Number((process.env.METADATA_BATCH) || 1000);
 
 /** @type {number} Sleep between loop iterations. */
-const SLEEP_MS = Number((std.getenv('SLEEP_MS')) || 1000);
+const SLEEP_MS = Number((process.env.SLEEP_MS) || 1000);
 
 /** @type {number} Stats reporting interval. */
-const STATS_EVERY = Number((std.getenv('STATS_EVERY')) || 10);
+const STATS_EVERY = Number((process.env.STATS_EVERY) || 10);
 
 /**
  * @param {number} ms - Milliseconds to sleep.
@@ -147,7 +146,7 @@ async function main() {
   const token = await secrets.get("github_token");
   if (!token) {
     console.error("Error: no github_token in the secret store. Connect GitHub in the shell's Accounts app.");
-    std.exit(1);
+    process.exit(1);
   }
 
   console.log(`GitHub Scraper - mode=${MODE}`);
@@ -183,10 +182,10 @@ async function main() {
       }
 
       if (step % STATS_EVERY === 0) await logStats(db);
-      if ((std.getenv('GITHUB_ONCE')) === "1") {
+      if ((process.env.GITHUB_ONCE) === "1") {
         await db.close();
         await secrets.close();
-        std.exit(0);
+        process.exit(0);
       }
       await sleep(SLEEP_MS);
     } catch (error) {
@@ -197,10 +196,10 @@ async function main() {
         await recordStatus("github.discover", { state: "error", error: error.message });
         await recordStatus("github.fetch", { state: "error", error: error.message });
       }
-      if ((std.getenv('GITHUB_ONCE')) === "1") {
+      if ((process.env.GITHUB_ONCE) === "1") {
         await db.close();
         await secrets.close();
-        std.exit(1);
+        process.exit(1);
       }
       console.error("Retrying in 30 seconds...");
       await sleep(30000);
@@ -210,5 +209,5 @@ async function main() {
 
 main().catch((error) => {
   console.error("Fatal error:", error);
-  std.exit(1);
+  process.exit(1);
 });

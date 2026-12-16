@@ -1,11 +1,10 @@
-import * as std from 'qjs:std';
 /**
  * GitHub API client: REST enumeration, search, GraphQL, rate-limit tracking
  * and backoff helpers, implemented directly on top of native fetch.
  */
 
 /** GitHub REST API base URL. */
-const GITHUB_API = (std.getenv('GITHUB_API')) || "https://api.github.com";
+const GITHUB_API = (process.env.GITHUB_API) || "https://api.github.com";
 
 /** Maximum number of search results fetched per query (GitHub caps at 1000). */
 const SEARCH_MAX_RESULTS = 1000;
@@ -41,10 +40,10 @@ export class GitHubAPI {
 
   /** Minimum spacing between core REST calls (ms). */
   /** @private */
-  coreMinIntervalMs = Number((std.getenv('GITHUB_CORE_MIN_INTERVAL_MS')) || 0);
+  coreMinIntervalMs = Number((process.env.GITHUB_CORE_MIN_INTERVAL_MS) || 0);
 
   /** @private */
-  searchMinIntervalMs = Number((std.getenv('GITHUB_SEARCH_MIN_INTERVAL_MS')) || DEFAULT_SEARCH_MIN_INTERVAL_MS);
+  searchMinIntervalMs = Number((process.env.GITHUB_SEARCH_MIN_INTERVAL_MS) || DEFAULT_SEARCH_MIN_INTERVAL_MS);
 
   /**
    * @param {string} token - GitHub token.

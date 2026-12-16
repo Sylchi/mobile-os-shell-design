@@ -20,7 +20,7 @@ job "world-wiki" {
       }
       config {
         command = "/usr/bin/env"
-        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/home/ken/mobile-os-shell-design/bin/msr", "world/wiki-enrich.js"]
+        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/usr/bin/node", "world/wiki-enrich.js"]
       }
       env {
         MONGODB_URI    = "mongodb://127.0.0.1:27017/?replicaSet=rs0"
@@ -51,7 +51,7 @@ job "world-wiki" {
       }
       config {
         command = "/usr/bin/env"
-        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/home/ken/mobile-os-shell-design/bin/msr", "world/wiki-enrich.js"]
+        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/usr/bin/node", "world/wiki-enrich.js"]
       }
       env {
         MONGODB_URI    = "mongodb://127.0.0.1:27017/?replicaSet=rs0"
@@ -82,7 +82,7 @@ job "world-wiki" {
       }
       config {
         command = "/usr/bin/env"
-        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/home/ken/mobile-os-shell-design/bin/msr", "world/wiki-enrich.js"]
+        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/usr/bin/node", "world/wiki-enrich.js"]
       }
       env {
         MONGODB_URI    = "mongodb://127.0.0.1:27017/?replicaSet=rs0"
@@ -113,7 +113,7 @@ job "world-wiki" {
       }
       config {
         command = "/usr/bin/env"
-        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/home/ken/mobile-os-shell-design/bin/msr", "world/wiki-enrich.js"]
+        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/usr/bin/node", "world/wiki-enrich.js"]
       }
       env {
         MONGODB_URI    = "mongodb://127.0.0.1:27017/?replicaSet=rs0"

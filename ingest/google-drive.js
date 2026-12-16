@@ -14,7 +14,6 @@
  * many files one cycle downloads, so the first pass over a large Drive does
  * not stall the sync; the next cycle resumes because stored rows are skipped.
  */
-import * as std from 'qjs:std';
 import { GoogleDB } from './google-db.js';
 import { GoogleAuth } from './google-oauth.js';
 import { GoogleREST } from './google-rest.js';
@@ -24,9 +23,9 @@ import { isTextMime, putDriveBlob } from '../lib/drive-blobs.server.js';
 /** Google Drive API base URL. */
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 
-const MAX_CONTENT_BYTES = Number(std.getenv('DRIVE_MAX_BYTES')) || 25 * 1024 * 1024;
+const MAX_CONTENT_BYTES = Number(process.env.DRIVE_MAX_BYTES) || 25 * 1024 * 1024;
 const MAX_TEXT_BODY = 512 * 1024;
-const CONTENT_LIMIT = Number(std.getenv('DRIVE_CONTENT_LIMIT')) || 500;
+const CONTENT_LIMIT = Number(process.env.DRIVE_CONTENT_LIMIT) || 500;
 
 const GOOGLE_APPS = 'application/vnd.google-apps.';
 

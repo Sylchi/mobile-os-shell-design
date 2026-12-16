@@ -1,4 +1,3 @@
-import * as std from 'qjs:std';
 import { DB } from "./db.js";
 import { GitHubAPI } from "./github.js";
 
@@ -11,10 +10,10 @@ const STAR_LADDER = [
 ];
 
 /** Default minimum star count to seed with. */
-const SEED_MIN_STARS = Number((std.getenv('SEED_MIN_STARS')) || 1_000);
+const SEED_MIN_STARS = Number((process.env.SEED_MIN_STARS) || 1_000);
 
 /** Metadata enrichment batch size. */
-const GRAPHQL_BATCH = Number((std.getenv('METADATA_BATCH')) || 50);
+const GRAPHQL_BATCH = Number((process.env.METADATA_BATCH) || 50);
 
 /**
  * A pending star-range queue entry.

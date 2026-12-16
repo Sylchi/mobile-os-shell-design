@@ -20,7 +20,7 @@ job "world-wiki-index" {
       }
       config {
         command = "/usr/bin/env"
-        args    = ["-C", "/home/ken/mobile-os-shell-design", "/home/ken/mobile-os-shell-design/bin/msr", "ingest/wiki-index.js"]
+        args    = ["-C", "/home/ken/mobile-os-shell-design", "/usr/bin/node", "ingest/wiki-index.js"]
       }
       env {
         MONGODB_URI    = "mongodb://127.0.0.1:27017/?replicaSet=rs0"
@@ -28,6 +28,7 @@ job "world-wiki-index" {
         WIKI_SAMPLE    = "20000"
         WIKI_BATCH     = "2000"
         WIKI_IDLE_MS   = "300000"
+        WIKI_COUNTS    = "1"
       }
     }
   }

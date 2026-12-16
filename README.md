@@ -11,8 +11,8 @@ product goals.
 
 Requirements:
 
-- Node.js (for tests/install) and `./bin/msr` (qnode/QuickJS runtime used by
-  production processes and workers).
+- Node.js (runs the server, workers and tests; `./bin/msr` is the legacy
+  qnode/QuickJS launcher and is no longer used by the jobs).
 - MongoDB running as a replica set `rs0` at `127.0.0.1:27017` (data at
   `/data/mongodb` on this host).
 - Official Nomad package for supervised workers (`nomad` on PATH, Arch package
@@ -39,7 +39,7 @@ Run the server in the foreground:
 
 ```bash
 npm start
-# or: ./bin/msr server/server.mjs
+# or: node server/server.mjs
 ```
 
 It listens on `127.0.0.1:3000` (API/UI shell) and `127.0.0.1:3001` (web framing

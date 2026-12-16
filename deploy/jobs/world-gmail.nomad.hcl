@@ -23,7 +23,7 @@ job "world-gmail" {
 
       config {
         command = "/usr/bin/env"
-        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/home/ken/mobile-os-shell-design/bin/msr", "world/gmail-enrich.js"]
+        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/usr/bin/node", "world/gmail-enrich.js"]
       }
 
       env {

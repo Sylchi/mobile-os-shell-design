@@ -1,5 +1,6 @@
-import * as std from 'qjs:std';
-import * as os from 'qjs:os';
+import { spawn } from 'node:child_process';
+import { std } from '../../lib/quickjs.manifest.js';
+import { os } from '../../lib/quickjs.manifest.js';
 import { exists } from '../../lib/quickjs.manifest.js';
 import { sendJson } from '../http.mjs';
 import { rejectUpgrade, upgrade } from '../websocket.mjs';
@@ -130,104 +131,58 @@ export function attachTerminal(server) {
 }
 
 async function runTerminalSession(ws) {
-  // qjs-owned PTY bridge: spawn `script` attached to pipes.
+  // PTY bridge: `script` supplies the pseudo-terminal; Node supplies the pipes.
   let closed = false;
-  let pid = -1;
-  let inW = -1, outR = -1, errR = -1;
+  let child = null;
   const closeAll = () => {
-    if (closed) return; closed = true;
-    for (const fd of [inW,outR,errR]) { try { if (fd>=0) os.close(fd); } catch {} }
-    if (pid > 0) { try { os.kill(pid, os.SIGTERM); } catch {} try { os.waitpid(pid, os.WNOHANG); } catch {} }
+    if (closed) return;
+    closed = true;
+    if (child) {
+      try { child.stdin?.destroy(); } catch {}
+      try { child.kill('SIGTERM'); } catch {}
+    }
   };
 
-  ws.on('message', (payload, isText) => {
+  ws.on('message', (payload) => {
     if (closed) return;
     let msg;
     try { msg = JSON.parse(new TextDecoder().decode(payload)); } catch { return; }
     if (msg?.type === 'input' && typeof msg.data === 'string') {
-      const bytes = new TextEncoder().encode(msg.data);
-      try { if (inW>=0) os.write(inW, bytes.buffer, 0, bytes.length); } catch {}
+      try { child?.stdin?.write(msg.data); } catch {}
     } else if (msg?.type === 'resize') {
       // no live resize for script(1) fallback; ignore
     } else if (msg?.type === 'close') {
       closeAll(); try { ws.close(1000); } catch {}
     } else if (msg?.type === 'open') {
-      // start process
       try {
         const command = buildCommand(msg);
-        const inPipe=os.pipe(); const outPipe=os.pipe(); const errPipe=os.pipe();
-        if(!inPipe||!outPipe||!errPipe) throw new Error('pipe failed');
-        const [rIn,wIn]=inPipe; const [rOut,wOut]=outPipe; const [rErr,wErr]=errPipe;
-        pid = os.exec([SCRIPT_BIN, '-qefc', command, '/dev/null'], { block:false, stdin:rIn, stdout:wOut, stderr:wErr });
-        os.close(rIn); os.close(wOut); os.close(wErr);
-        inW=wIn; outR=rOut; errR=rErr;
-        ws.sendText(JSON.stringify({ type:'opened', mode: msg.mode || 'local' }));
-        // pump stdout
-        pumpFd(outR, ws, 'output', () => closed);
-        pumpFd(errR, ws, 'output', () => closed);
-        // watch exit
-        watchExit(pid, ws, () => closed, closeAll);
-      } catch (e) {
-        ws.sendText(JSON.stringify({ type:'error', message:String(e?.message||e) }));
+        child = spawn(SCRIPT_BIN, ['-qefc', command, '/dev/null'], {
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: process.env,
+        });
+        ws.sendText(JSON.stringify({ type: 'opened', mode: msg.mode || 'local' }));
+        const emit = (chunk) => {
+          if (closed) return;
+          try { ws.sendText(JSON.stringify({ type: 'output', data: chunk.toString('base64') })); } catch {}
+        };
+        child.stdout.on('data', emit);
+        child.stderr.on('data', emit);
+        child.on('error', (error) => {
+          try { ws.sendText(JSON.stringify({ type: 'error', message: String(error?.message || error) })); } catch {}
+        });
+        child.on('exit', (code, signal) => {
+          if (closed) return;
+          const exitCode = code == null ? (signal ? 128 : -1) : code;
+          try { ws.sendText(JSON.stringify({ type: 'exit', code: exitCode })); } catch {}
+          try { ws.close(1000); } catch {}
+          closeAll();
+        });
+      } catch (error) {
+        ws.sendText(JSON.stringify({ type: 'error', message: String(error?.message || error) }));
         try { ws.close(1011); } catch {}
       }
     }
   });
   ws.on('close', closeAll);
   ws.on('error', closeAll);
-}
-
-function pumpFd(fd, ws, kind, isClosed) {
-  // cooperative pump using os.setTimeout slices (qjs single-threaded)
-  const step = () => {
-    if (isClosed() || fd < 0) return;
-    try {
-      const b = new Uint8Array(16384);
-      if (typeof os.setReadHandler === 'function') {
-        os.setReadHandler(fd, () => {
-          if (isClosed()) { try{os.setReadHandler(fd,null);}catch{} return; }
-          try {
-            const n = os.read(fd, b.buffer, 0, b.length);
-            if (n > 0) {
-              const chunk = b.slice(0, n);
-              let bin=''; for(let i=0;i<chunk.length;i++) bin+=String.fromCharCode(chunk[i]);
-              ws.sendText(JSON.stringify({ type: kind, data: btoa(bin) }));
-            } else {
-              try{os.setReadHandler(fd,null);}catch{}
-            }
-          } catch { try{os.setReadHandler(fd,null);}catch{} }
-        });
-        return;
-      }
-      // Fallback without setReadHandler: poll via timeout and attempt a small read.
-      // (May block if no data; acceptable only as legacy fallback.)
-      const n = os.read(fd, b.buffer, 0, b.length);
-      if (n > 0) {
-        const chunk = b.slice(0, n);
-        let bin=''; for(let i=0;i<chunk.length;i++) bin+=String.fromCharCode(chunk[i]);
-        ws.sendText(JSON.stringify({ type: kind, data: btoa(bin) }));
-      }
-      os.setTimeout(step, 50);
-    } catch {}
-  };
-  os.setTimeout(step, 0);
-}
-
-function watchExit(pid, ws, isClosed, closeAll) {
-  const tick = () => {
-    if (isClosed()) return;
-    try {
-      const r = os.waitpid(pid, os.WNOHANG);
-      if (r[0] !== 0) {
-        const status = r[1];
-        const code = (status & 0x7f) === 0 ? ((status>>8)&0xff) : (128 + (status & 0x7f));
-        try { ws.sendText(JSON.stringify({ type:'exit', code })); } catch {}
-        try { ws.close(1000); } catch {}
-        closeAll();
-        return;
-      }
-    } catch {}
-    os.setTimeout(tick, 200);
-  };
-  os.setTimeout(tick, 200);
 }

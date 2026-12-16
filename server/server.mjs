@@ -1,4 +1,4 @@
-import * as std from 'qjs:std';
+import { std } from '../lib/quickjs.manifest.js';
 import http from 'node:http';
 import https from 'node:https';
 import { path, fileURLToPath, readTextFile, URLPolyfill } from '../lib/quickjs.manifest.js';
@@ -274,7 +274,7 @@ const webProxyServer = proxyAvailable ? createHttpServer(webRequestHandler) : nu
 configureWeb({ enabled: proxyAvailable, proxyPort: webProxyPort, host: std.getenv('ORBIT_PUBLIC_HOST') || host });
 
 server.listen(port, host, () => {
-  console.log(`[orbit-os] qjs server listening on http://${host}:${port}`);
+  console.log(`[orbit-os] server listening on http://${host}:${port}`);
 });
 if (webProxyServer) {
   webProxyServer.listen(webProxyPort, host, () => {

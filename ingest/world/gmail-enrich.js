@@ -1,4 +1,3 @@
-import * as std from 'qjs:std';
 import { createHash } from 'node:crypto';
 
 
@@ -30,10 +29,10 @@ import {
  */
 
 /** Batch size for the Gmail cursor loop. */
-const BATCH = Number((std.getenv('GMAIL_BATCH')) ?? 100);
+const BATCH = Number((process.env.GMAIL_BATCH) ?? 100);
 
 /** Whether to run a single pass (for testing). */
-const ONCE = (std.getenv('GMAIL_ONCE')) === "1";
+const ONCE = (process.env.GMAIL_ONCE) === "1";
 
 /** Source key recorded on documents and events. */
 const SOURCE = "gmail";
@@ -443,7 +442,7 @@ async function main() {
   const { client, db } = await connect();
   const items = db.collection("google_items");
 
-  if ((std.getenv('GMAIL_RESET')) === "1") await reset(db);
+  if ((process.env.GMAIL_RESET) === "1") await reset(db);
 
   const stateKey = "email";
   const state = await getState(db, SOURCE, stateKey);
@@ -517,5 +516,5 @@ async function main() {
 
 main().catch((error) => {
   console.error(error);
-  std.exit(1);
+  process.exit(1);
 });

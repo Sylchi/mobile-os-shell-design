@@ -10,8 +10,8 @@ services are only used by background ingestion workers.
 - **systemd** owns host services: `mongod` and the Nomad agent (`nomad.service`).
 - **Nomad** (official package, `raw_exec` driver) owns application processes.
   There is no container runtime, no Warden, and no second supervisor.
-- **`bin/msr`** (qnode/QuickJS) runs the server and workers in production.
-  Node.js runs the test suite.
+- **Node.js** runs the server, the workers and the test suite. `bin/msr`
+  (qnode/QuickJS) remains only as a legacy launcher.
 - All application jobs use `/usr/bin/env -C <cwd> <command> ...` because this
   Nomad version rejects a task-level `cwd`. They run as user `ken`; `/var/lib/nomad`
   is mode `0711` via `deploy/tmpfiles.d/nomad.conf` so allocations are
@@ -21,13 +21,13 @@ Job specs live in `deploy/jobs/`:
 
 | Job | Process | Purpose |
 | --- | --- | --- |
-| `orbit-server` | `bin/msr server/server.mjs` | REST + SSE shell server on `127.0.0.1:3000` and framing proxy on `:3001` |
-| `journal-forward` | `bin/msr ingest/journal-forward.mjs` | Mirrors systemd journal into `log.appended` events |
-| `github-discover` | `bin/msr github-runner.js` (`GITHUB_MODE=discover`) | Seeds popular repos and advances enumeration |
-| `github-fetch` | `bin/msr github-runner.js` (`GITHUB_MODE=fetch`) | Fetches trees and content, most-starred first |
-| `world-wiki` (4 groups, opt-in) | `bin/msr world/wiki-enrich.js` | Sharded Wikipedia world enrichment |
-| `world-gmail` (opt-in) | `bin/msr world/gmail-enrich.js` | Converts stored Gmail items into world documents/events |
-| `google-sync` | `bin/msr google-runner.js` | Incremental Google sync for enabled sources |
+| `orbit-server` | `node server/server.mjs` | REST + SSE shell server on `127.0.0.1:3000` and framing proxy on `:3001` |
+| `journal-forward` | `node ingest/journal-forward.mjs` | Mirrors systemd journal into `log.appended` events |
+| `github-discover` | `node github-runner.js` (`GITHUB_MODE=discover`) | Seeds popular repos and advances enumeration |
+| `github-fetch` | `node github-runner.js` (`GITHUB_MODE=fetch`) | Fetches trees and content, most-starred first |
+| `world-wiki` (4 groups, opt-in) | `node world/wiki-enrich.js` | Sharded Wikipedia world enrichment |
+| `world-gmail` (opt-in) | `node world/gmail-enrich.js` | Converts stored Gmail items into world documents/events |
+| `google-sync` | `node google-runner.js` | Incremental Google sync for enabled sources |
 
 `world-wiki` and `world-gmail` are bulk enrichment passes and are stopped by
 default; they can saturate the CPU. `npm run jobs:run` starts the always-on

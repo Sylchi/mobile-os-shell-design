@@ -1,6 +1,6 @@
-import * as std from 'qjs:std';
-import * as os from 'qjs:os';
-import { connectTcp, utf8 } from '../../lib/quickjs.manifest.js';
+import * as net from 'node:net';
+import * as tls from 'node:tls';
+import { std } from '../../lib/quickjs.manifest.js';
 import { sendJson } from '../http.mjs';
 import { rejectUpgrade, upgrade } from '../websocket.mjs';
 
@@ -76,15 +76,10 @@ function isPrivateHost(host) {
 }
 
 async function openTunnel(ws, { host, port, secure }) {
-  // JS-owned tunnel: TCP connect via qjs transport, pump bytes both ways.
+  // JS-owned tunnel: Node's net/tls supplies the transport, framing stays here.
   let tcp;
   try {
-    if (secure) {
-      // TLS: use socat/openssl s_client transport via helper (owned framing policy; transport is system tls tool)
-      tcp = connectTls(host, port);
-    } else {
-      tcp = connectTcp(host, port);
-    }
+    tcp = await connect(host, port, secure);
   } catch (error) {
     const message = String(error?.message || error);
     ws.sendText(JSON.stringify({ type: 'error', message }));
@@ -93,7 +88,7 @@ async function openTunnel(ws, { host, port, secure }) {
   }
   ws.sendText(JSON.stringify({ type: 'open', remote: `${host}:${port}`, tls: secure }));
   let done = false;
-  const finish = () => { if (done) return; done=true; try{ tcp.close(); }catch{} try{ if(ws.isOpen) ws.close(1000); }catch{} };
+  const finish = () => { if (done) return; done=true; try{ tcp.destroy(); }catch{} try{ if(ws.isOpen) ws.close(1000); }catch{} };
   ws.on('message', (payload) => {
     if (done) return;
     try {
@@ -103,47 +98,47 @@ async function openTunnel(ws, { host, port, secure }) {
   });
   ws.on('close', finish);
   ws.on('error', finish);
-  // read pump
-  try {
-    while (!done) {
-      const chunk = tcp.read(65536);
-      if (!chunk) break;
-      if (ws.send(chunk) === false) {
-        // backpressure: small pause
-        os.sleep(10);
-      }
+  tcp.on('data', (chunk) => {
+    if (done) return;
+    try {
+      ws.send(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+    } catch (e) {
+      ws.sendText(JSON.stringify({type:'error', message:String(e?.message||e)}));
+      finish();
     }
-  } catch (e) {
-    if (!done) ws.sendText(JSON.stringify({type:'error', message:String(e?.message||e)}));
-  } finally {
+  });
+  tcp.on('end', finish);
+  tcp.on('close', finish);
+  tcp.on('error', (error) => {
+    if (!done) ws.sendText(JSON.stringify({ type: 'error', message: String(error?.message || error) }));
     finish();
-  }
+  });
 }
 
-function connectTls(host, port) {
-  // JS-owned tunnel state machine, TLS record transport delegated to openssl s_client.
-  // This keeps protocol decisions in JS while using system TLS primitive (no Node).
-  const openssl = ['/usr/bin/openssl','/usr/local/bin/openssl'].find(p=>{ try{ os.stat(p); return true;}catch{return false;} });
-  if (!openssl) throw new Error('TLS unavailable (openssl not found)');
-  // For a raw byte tunnel, socat openssl is better than s_client.
-  const socat = ['/usr/bin/socat','/usr/local/bin/socat'].find(p=>{ try{ os.stat(p); return true;}catch{return false;} });
-  if (socat) {
-    const inPipe=os.pipe(); const outPipe=os.pipe(); if(!inPipe||!outPipe) throw new Error('pipe failed');
-    const [rIn,wIn]=inPipe; const [rOut,wOut]=outPipe;
-    const pid=os.exec([socat,'-',`OPENSSL:${host}:${port},verify=0`],{block:false,stdin:rIn,stdout:wOut,stderr:'/dev/null'});
-    os.close(rIn); os.close(wOut);
-    return makeProcSocket(pid,rOut,wIn);
-  }
-  throw new Error('TLS tunnel transport unavailable (need socat+openssl)');
-}
-
-function makeProcSocket(pid,rfd,wfd){
-  let closed=false;
-  return {
-    write(data){ const u=data instanceof Uint8Array?data:utf8.encode(String(data)); let off=0; while(off<u.length){ const n=os.write(wfd,u.buffer,u.byteOffset+off,u.length-off); if(n<=0) throw new Error('socket write failed'); off+=n; } },
-    read(n=4096){ if(closed) return null; const b=new Uint8Array(n); const got=os.read(rfd,b.buffer,0,n); if(got<=0) return null; return b.slice(0,got); },
-    close(){ if(closed) return; closed=true; try{os.close(rfd);}catch{} try{os.close(wfd);}catch{} if(pid){ try{os.kill(pid,os.SIGTERM);}catch{} try{os.waitpid(pid,0);}catch{} } },
-  };
+function connect(host, port, secure) {
+  return new Promise((resolve, reject) => {
+    const socket = secure
+      ? tls.connect({ host, port, rejectUnauthorized: false })
+      : net.connect({ host, port });
+    let settled = false;
+    const ok = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(socket);
+    };
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.destroy(); } catch {}
+      reject(error);
+    };
+    const timer = setTimeout(() => fail(new Error(`connect timeout ${host}:${port}`)), CONNECT_TIMEOUT_MS);
+    socket.once('connect', ok);
+    socket.once('secureConnect', ok);
+    socket.once('error', fail);
+  });
 }
 
 export function originAllowed(req) {

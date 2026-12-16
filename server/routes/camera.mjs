@@ -1,5 +1,5 @@
-import * as std from 'qjs:std';
-import * as os from 'qjs:os';
+import { std } from '../../lib/quickjs.manifest.js';
+import { os } from '../../lib/quickjs.manifest.js';
 import { path, mkdirp } from '../../lib/quickjs.manifest.js';
 import { readJson, sendJson, wantMethod} from '../http.mjs';
 import { getDataDb } from '../../lib/mongo.server.js';

@@ -1,4 +1,3 @@
-import * as std from 'qjs:std';
 import { GoogleDB } from "./google-db.js";
 import { GoogleAuth } from "./google-oauth.js";
 import { GmailIngestor } from "./google-gmail.js";
@@ -9,7 +8,7 @@ import { ContactsIngestor } from "./google-contacts.js";
 import { isSourceEnabled, recordStatus, saveAccount } from "./status.js";
 
 /** Sleep between Google sync cycles. */
-const SLEEP_MS = Number((std.getenv('SLEEP_MS')) || 300000); // 5 minutes default
+const SLEEP_MS = Number((process.env.SLEEP_MS) || 300000); // 5 minutes default
 
 /**
  * @param {number} ms - Milliseconds to sleep.
@@ -34,7 +33,7 @@ async function runCycle(auth, db) {
     { id: "google.calendar", name: "Calendar", instance: new CalendarIngestor(db, auth) },
     { id: "google.notes", name: "Notes", instance: new NotesIngestor(db, auth) },
     { id: "google.contacts", name: "Contacts", instance: new ContactsIngestor(db, auth) },
-  ].filter((ingestor) => !(std.getenv('GOOGLE_ONLY')) || (std.getenv('GOOGLE_ONLY')) === ingestor.id);
+  ].filter((ingestor) => !(process.env.GOOGLE_ONLY) || (process.env.GOOGLE_ONLY) === ingestor.id);
 
   for (const { id, name, instance } of ingestors) {
     if (!(await isSourceEnabled(id))) {
@@ -113,18 +112,18 @@ async function main() {
       cycle++;
       await runCycle(auth, db);
       console.log(`\n✓ Cycle ${cycle} complete. Sleeping for ${SLEEP_MS}ms...\n`);
-      if ((std.getenv('INGEST_ONCE')) === "1") {
+      if ((process.env.INGEST_ONCE) === "1") {
         await db.close();
         await auth.close();
-        std.exit(0);
+        process.exit(0);
       }
       await sleep(SLEEP_MS);
     } catch (error) {
       console.error(`\n✗ Cycle ${cycle} failed: ${error.message}`);
-      if ((std.getenv('INGEST_ONCE')) === "1") {
+      if ((process.env.INGEST_ONCE) === "1") {
         await db.close();
         await auth.close();
-        std.exit(1);
+        process.exit(1);
       }
       console.error("Retrying in 30 seconds...");
       await sleep(30000);
@@ -134,5 +133,5 @@ async function main() {
 
 main().catch((error) => {
   console.error("Fatal error:", error);
-  std.exit(1);
+  process.exit(1);
 });

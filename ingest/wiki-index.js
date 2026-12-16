@@ -76,6 +76,8 @@ export async function readWikiState(db) {
   return {
     cursor: Number(doc?.cursor ?? 0),
     vocabSample: Number(doc?.vocabSample ?? 0),
+    // Highest indexed article id whose df/n have been recomputed.
+    countsCursor: Number(doc?.countsCursor ?? -1),
     stats: {
       docs: Number(stored.docs ?? 0),
       tokens: Number(stored.tokens ?? 0),
@@ -96,16 +98,49 @@ async function saveWikiState(db, patch) {
 
 /** Load `term -> id` for the encoder. */
 export async function loadVocabulary(db) {
-  // The whole vocabulary is loaded at once: the encoder needs every id, and a
-  // partial map would hand out duplicate ids for terms it did not see.
-  const rows = await db.collection(VOCAB).find({}, { projection: { _id: 1, t: 1 } }).toArray();
+  // The encoder needs every id, so hold only the term -> id map. Streaming the
+  // cursor avoids materialising millions of BSON documents in an array first;
+  // at full-corpus scale that temporary array is larger than the whole heap.
   const byTerm = new Map();
   let maxId = 0;
-  for (const row of rows) {
+  for await (const row of db.collection(VOCAB).find({}, { projection: { _id: 1, t: 1 } })) {
     byTerm.set(String(row.t), row._id);
     if (row._id > maxId) maxId = row._id;
   }
   return { byTerm, maxId };
+}
+
+/** Highest assigned term id, read from the `_id` index in one document. */
+export async function maxVocabularyId(db) {
+  const row = await db
+    .collection(VOCAB)
+    .find({}, { projection: { _id: 1 } })
+    .sort({ _id: -1 })
+    .limit(1)
+    .next();
+  return Number(row?._id ?? 0);
+}
+
+/**
+ * Resolve only the terms the caller asks about. The vocabulary scan only needs
+ * ids for its sample; loading every term to answer a few hundred thousand
+ * lookups is what made the worker run out of memory at full-corpus scale.
+ * @param {object} db
+ * @param {Array<string>} terms
+ * @param {number} [chunk=1000]
+ * @returns {Promise<Map<string, number>>} Found terms and ids.
+ */
+export async function lookupTermIds(db, terms, chunk = 1000) {
+  const found = new Map();
+  for (let i = 0; i < terms.length; i += chunk) {
+    const slice = terms.slice(i, i + chunk);
+    for await (const row of db
+      .collection(VOCAB)
+      .find({ t: { $in: slice } }, { projection: { _id: 1, t: 1 } })) {
+      found.set(String(row.t), row._id);
+    }
+  }
+  return found;
 }
 
 async function articleBatch(db, after, size) {
@@ -183,28 +218,26 @@ export async function buildWikiVocabulary(db, options = {}) {
   // Frequency order is what makes the common case one byte.
   const ordered = [...counts].sort((a, b) => b[1].n - a[1].n || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 
-  const existing = await loadVocabulary(db);
-  const nextIdStart = existing.maxId + 1;
-  let nextId = nextIdStart;
+  // Resolve only the sampled terms, never the whole vocabulary. The counts this
+  // sample produces are a seed; the exact df/n come from `refreshWikiTermCounts`
+  // after indexing, so an existing term keeps whatever it already has.
+  const maxTermId = await maxVocabularyId(db);
+  const existing = await lookupTermIds(db, ordered.map(([term]) => term));
+  let nextId = maxTermId + 1;
   const operations = [];
   let added = 0;
   for (const [term, entry] of ordered) {
-    const id = existing.byTerm.get(term);
-    if (id === undefined) {
+    if (!existing.has(term)) {
       if (nextId > MAX_TOKEN_ID) throw new Error(`Vocabulary exceeded ${MAX_TOKEN_ID} ids.`);
       operations.push({
         updateOne: {
           filter: { _id: nextId },
-          update: { $set: { t: term, df: entry.df, n: entry.n } },
+          update: { $setOnInsert: { t: term, df: entry.df, n: entry.n } },
           upsert: true,
         },
       });
       nextId += 1;
       added += 1;
-    } else {
-      operations.push({
-        updateOne: { filter: { _id: id }, update: { $set: { df: entry.df, n: entry.n } } },
-      });
     }
   }
   if (!dryRun) {
@@ -212,7 +245,7 @@ export async function buildWikiVocabulary(db, options = {}) {
     await saveWikiState(db, {
       vocabSample: scanned,
       vocab: {
-        terms: existing.byTerm.size + added,
+        terms: await db.collection(VOCAB).estimatedDocumentCount(),
         sample: scanned,
         builtAt: new Date(),
         maxId: nextId - 1,
@@ -266,10 +299,6 @@ export async function indexWikiArticles(db, options = {}) {
   let nextId = storedMax + 1;
   let processed = 0;
   let addedTerms = 0;
-  let bytesRaw = 0;
-  let bytesPlain = 0;
-  let tokens = 0;
-  let packed = 0;
 
   while (limit === 0 || processed < limit) {
     const size = limit === 0 ? readSize : Math.min(readSize, limit - processed);
@@ -278,8 +307,13 @@ export async function indexWikiArticles(db, options = {}) {
 
     const docs = [];
     const newTerms = [];
+    let batchRawBytes = 0;
+    let batchPlainBytes = 0;
+    let batchTokens = 0;
+    let batchPacked = 0;
     for (const row of rows) {
-      const { plain, terms } = wikiTerms(row.text ?? '', { tidy: false });
+      const raw = typeof row.text === 'string' ? row.text : String(row.text ?? '');
+      const { plain, terms } = wikiTerms(raw, { tidy: false });
       const ids = new Array(terms.length);
       for (let i = 0; i < terms.length; i += 1) {
         const term = terms[i];
@@ -289,7 +323,7 @@ export async function indexWikiArticles(db, options = {}) {
           id = nextId;
           nextId += 1;
           byTerm.set(term, id);
-          newTerms.push({ _id: id, t: term, df: 0, n: 0 });
+          newTerms.push({ _id: id, t: term });
           addedTerms += 1;
         }
         ids[i] = id;
@@ -303,26 +337,26 @@ export async function indexWikiArticles(db, options = {}) {
         b: packedBytes.length,
         terms: packedBytes,
       });
-      bytesRaw += Buffer.byteLength(String(row.text ?? ''));
-      bytesPlain += Buffer.byteLength(plain);
-      tokens += ids.length;
-      packed += packedBytes.length;
+      batchRawBytes += Buffer.byteLength(raw);
+      batchPlainBytes += Buffer.byteLength(plain);
+      batchTokens += ids.length;
+      batchPacked += packedBytes.length;
     }
 
-    Object.assign(stats, {
-      docs: stats.docs + rows.length,
-      tokens: stats.tokens + tokens,
-      rawBytes: stats.rawBytes + bytesRaw,
-      plainBytes: stats.plainBytes + bytesPlain,
-      packedBytes: stats.packedBytes + packed,
-    });
+    stats.docs += rows.length;
+    stats.tokens += batchTokens;
+    stats.rawBytes += batchRawBytes;
+    stats.plainBytes += batchPlainBytes;
+    stats.packedBytes += batchPacked;
 
     if (!dryRun) {
       if (newTerms.length > 0) {
         await bulkWrite(
           db.collection(VOCAB),
           newTerms.map(doc => ({
-            updateOne: { filter: { _id: doc._id }, update: { $set: doc }, upsert: true },
+            // Counts are filled by the sequential pass; never clobber counts a
+            // previous pass already wrote.
+            updateOne: { filter: { _id: doc._id }, update: { $setOnInsert: { t: doc.t, df: 0, n: 0 } }, upsert: true },
           })),
           2000,
         );
@@ -336,14 +370,10 @@ export async function indexWikiArticles(db, options = {}) {
 
     processed += rows.length;
     log(
-      `index cursor=${cursor} rows=${rows.length} tokens=${tokens} ` +
-        `raw=${bytesRaw} packed=${packed} newTerms=${addedTerms}`,
+      `index cursor=${cursor} rows=${rows.length} tokens=${batchTokens} ` +
+        `raw=${batchRawBytes} packed=${batchPacked} newTerms=${addedTerms}`,
     );
     if (options.onBatch) await options.onBatch(rows.length);
-    bytesRaw = 0;
-    bytesPlain = 0;
-    tokens = 0;
-    packed = 0;
   }
 
   return {
@@ -357,6 +387,93 @@ export async function indexWikiArticles(db, options = {}) {
         : null,
     durationMs: Date.now() - started,
   };
+}
+
+/**
+ * Recompute document frequency (`df`) and total occurrences (`n`) from the
+ * packed streams.
+ *
+ * Counting during indexing means one `$inc` per distinct term per batch, which
+ * is hundreds of millions of random writes over the full corpus. The packed
+ * streams already hold every id, so one sequential scan is cheaper, exact and
+ * idempotent. Only the vocabulary needs to be resident: three typed arrays of
+ * `maxId + 1` counters (a few hundred MB at the 24-bit ceiling) replace a map
+ * of millions of term strings.
+ *
+ * @param {object} db
+ * @param {{readSize?: number, log?: Function}} [options]
+ * @returns {Promise<{docs: number, terms: number, maxId: number}>}
+ */
+export async function refreshWikiTermCounts(db, options = {}) {
+  const log = options.log ?? (() => {});
+  const readSize = options.readSize ?? number('WIKI_COUNT_BATCH', 5000);
+  const maxId = await maxVocabularyId(db);
+  if (maxId === 0) return { docs: 0, terms: 0, maxId: 0 };
+
+  const df = new Uint32Array(maxId + 1);
+  const n = new Uint32Array(maxId + 1);
+  // `stamp[id]` remembers the last document that counted `id`, so a repeated
+  // term inside one document bumps `n` but not `df`.
+  const stamp = new Uint32Array(maxId + 1);
+  let docStamp = 0;
+  let last = -1;
+  let docs = 0;
+
+  for (;;) {
+    const rows = await db
+      .collection(DOC_TERMS)
+      .find({ _id: { $gt: last } }, { projection: { terms: 1 } })
+      .sort({ _id: 1 })
+      .limit(readSize)
+      .toArray();
+    if (rows.length === 0) break;
+
+    for (const row of rows) {
+      docStamp += 1;
+      const bytes = toBytes(row.terms);
+      let value = 0;
+      let shift = 0;
+      for (let i = 0; i < bytes.length; i += 1) {
+        const byte = bytes[i];
+        value += (byte & 0x7f) * 2 ** shift;
+        if ((byte & 0x80) === 0) {
+          if (value <= maxId) {
+            n[value] += 1;
+            if (stamp[value] !== docStamp) {
+              stamp[value] = docStamp;
+              df[value] += 1;
+            }
+          }
+          value = 0;
+          shift = 0;
+        } else {
+          shift += 7;
+        }
+      }
+      docs += 1;
+    }
+
+    last = rows[rows.length - 1]._id;
+    log(`count docs=${docs} terms=${docs}`);
+  }
+
+  // Write only ids that occur. Sampled-but-never-indexed ids keep their seed.
+  let ops = [];
+  let terms = 0;
+  const flush = async () => {
+    if (ops.length === 0) return;
+    await bulkWrite(db.collection(VOCAB), ops, 5000);
+    terms += ops.length;
+    ops = [];
+  };
+  for (let id = 0; id <= maxId; id += 1) {
+    if (df[id] === 0 && n[id] === 0) continue;
+    ops.push({ updateOne: { filter: { _id: id }, update: { $set: { df: df[id], n: n[id] } } } });
+    if (ops.length >= 5000) await flush();
+  }
+  await flush();
+
+  return { docs, terms, maxId };
 }
 
 /** Cheap totals from the state document and the vocabulary size. */
@@ -417,16 +534,29 @@ async function main() {
   };
   const idle = Boolean(args.idle) || number('WIKI_IDLE_MS', 0) > 0;
   const idleMs = number('WIKI_IDLE_MS', 10000);
+  const counts = Boolean(args.counts) || flag('WIKI_COUNTS', false);
 
   const db = await getDb();
   await ensureWikiIndexes(db);
   const vocab = await buildWikiVocabulary(db, options);
   console.log(JSON.stringify({ phase: 'vocab', ...vocab }));
 
+  // df/n are exact only after the full scan. Run it when the indexer is caught
+  // up and new articles were indexed since the previous pass.
+  const recomputeCounts = async () => {
+    if (!counts) return;
+    const state = await readWikiState(db);
+    if (state.countsCursor >= state.cursor) return;
+    const result = await refreshWikiTermCounts(db, { log: options.log });
+    await saveWikiState(db, { countsCursor: state.cursor });
+    console.log(JSON.stringify({ phase: 'counts', ...result }));
+  };
+
   let cursor = (await readWikiState(db)).cursor;
   do {
     const result = await indexWikiArticles(db, options);
     console.log(JSON.stringify({ phase: 'index', ...result }));
+    if (result.docs === 0) await recomputeCounts();
     if (!idle || result.docs === 0) break;
     cursor = result.cursor;
     await new Promise(resolve => setTimeout(resolve, idleMs));

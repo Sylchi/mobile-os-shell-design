@@ -1,7 +1,9 @@
-import * as std from 'qjs:std';
 import { DB, MAX_FETCH_ATTEMPTS } from "./db.js";
 import { GitHubAPI } from "./github.js";
-import { openRepository } from "./git/index.js";
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 /**
  * File extensions to skip (binary files).
@@ -18,17 +20,136 @@ const BINARY_EXTENSIONS = new Set([
 /** Maximum file size to fetch (1MB). */
 const MAX_BLOB_SIZE = 1_000_000;
 
-/** Repos with at least this many files to fetch via one shallow Git pack. */
-const GIT_CLONE_MIN_FILES = Number((std.getenv('GIT_CLONE_MIN_FILES')) || 100);
+/** Repos with at least this many files to fetch via one shallow Git clone. */
+const GIT_CLONE_MIN_FILES = Number((process.env.GIT_CLONE_MIN_FILES) || 100);
 
-/** Give up on a smart-HTTP fetch after this long. */
-const GIT_CLONE_TIMEOUT_MS = Number((std.getenv('GIT_CLONE_TIMEOUT_MS')) || 20 * 60 * 1000);
+/** Give up on a clone/fetch after this long. */
+const GIT_CLONE_TIMEOUT_MS = Number((process.env.GIT_CLONE_TIMEOUT_MS) || 20 * 60 * 1000);
 
 /** Above this many pending files the REST blob fallback is hopeless. */
-const API_FALLBACK_MAX_FILES = Number((std.getenv('API_FALLBACK_MAX_FILES')) || 1000);
+const API_FALLBACK_MAX_FILES = Number((process.env.API_FALLBACK_MAX_FILES) || 1000);
 
-/** How many blobs to buffer before committing them to SQLite. */
-const BLOB_BATCH_SIZE = 500;
+/** How many blobs to buffer before committing them to Mongo. */
+const BLOB_BATCH_SIZE = 50;
+
+/** One `git cat-file --batch` call never buffers more than this many bytes. */
+const CAT_FILE_BATCH_BYTES = 64 * 1024 * 1024;
+
+/** One `git cat-file --batch` call never requests more than this many objects. */
+const CAT_FILE_BATCH_ENTRIES = 500;
+
+function run(cmd, args, { cwd, env, stdin, timeoutMs, maxBuffer = 64 * 1024 * 1024, allowExitCodes = [] } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd,
+      env: { ...process.env, ...env },
+      stdio: [stdin == null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    });
+    if (stdin != null) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(stdin);
+    }
+    const out = [];
+    const err = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let overflow = false;
+    const timer = timeoutMs ? setTimeout(() => {
+      child.kill('SIGKILL');
+      const error = new Error(`${cmd} ${args[0] || ''} timed out after ${timeoutMs}ms`);
+      error.timedOut = true;
+      reject(error);
+    }, timeoutMs) : null;
+    child.stdout.on('data', (chunk) => {
+      outBytes += chunk.length;
+      if (outBytes <= maxBuffer) out.push(chunk);
+      else overflow = true;
+    });
+    child.stderr.on('data', (chunk) => {
+      errBytes += chunk.length;
+      if (errBytes <= maxBuffer) err.push(chunk);
+    });
+    child.on('error', (error) => {
+      if (timer) clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', (code) => {
+      if (timer) clearTimeout(timer);
+      const stdout = Buffer.concat(out);
+      const stderr = Buffer.concat(err).toString('utf8');
+      if (overflow) {
+        const error = new Error(`${cmd} ${args[0] || ''} output exceeded ${maxBuffer} bytes`);
+        error.code = code;
+        error.stderr = stderr;
+        error.overflow = true;
+        reject(error);
+        return;
+      }
+      if (code === 0 || allowExitCodes.includes(code)) {
+        resolve({ stdout, stderr, code });
+        return;
+      }
+      const error = new Error(`${cmd} ${args[0] || ''} failed (${code}): ${stderr.trim().slice(0, 500)}`);
+      error.code = code;
+      error.stderr = stderr;
+      reject(error);
+    });
+  });
+}
+
+/**
+ * Split blobs into chunks that stay under a byte and entry budget. Sizes come
+ * from the tree listing, so no blob body is read until its chunk is fetched.
+ * @param {Array<TreeEntry>} entries - Blobs with known sizes.
+ * @returns {Array<Array<TreeEntry>>} Bounded chunks.
+ */
+export function splitBlobChunks(entries) {
+  const chunks = [];
+  let current = [];
+  let bytes = 0;
+  for (const entry of entries) {
+    const size = Math.min(entry.size ?? 0, MAX_BLOB_SIZE);
+    if (current.length > 0 && (bytes + size > CAT_FILE_BATCH_BYTES || current.length >= CAT_FILE_BATCH_ENTRIES)) {
+      chunks.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(entry);
+    bytes += size;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+/**
+ * Parse `git cat-file --batch` output. Each record is `<oid> <type> <size>\n`
+ * followed by exactly `size` bytes and one newline; missing objects have a
+ * two-field header. Returns only non-empty blob bodies within the size limit.
+ * @param {Buffer} stdout - Raw child output.
+ * @returns {Array<{sha: string, content: Buffer, size: number}>} Blobs.
+ */
+export function parseCatFileBatch(stdout) {
+  const blobs = [];
+  let pos = 0;
+  while (pos < stdout.length) {
+    const nl = stdout.indexOf(0x0a, pos);
+    if (nl < 0) break;
+    const header = stdout.toString('utf8', pos, nl);
+    pos = nl + 1;
+    const fields = header.split(' ');
+    if (fields.length < 3 || fields[1] === 'missing') continue;
+    const size = Number(fields[2]);
+    if (!Number.isFinite(size) || size < 0) break;
+    if (fields[1] !== 'blob' || size === 0 || size > MAX_BLOB_SIZE) {
+      pos += size + 1;
+      continue;
+    }
+    if (pos + size + 1 > stdout.length) break;
+    blobs.push({ sha: fields[0], content: Buffer.from(stdout.subarray(pos, pos + size)), size });
+    pos += size + 1;
+  }
+  return blobs;
+}
 
 /**
  * Result of one fetch pass, recorded against the repo as an attempt.
@@ -50,34 +171,30 @@ export class Indexer {
   constructor(db, api) {
     this.db = db;
     this.api = api;
-    this.repositories = new Map();
   }
 
-  /**
-   * Fetch and index a repository once per process. The pack is kept in memory
-   * by the pure-Node Git client, so tree fallback and blob fetching share it.
-   * @param {Repo} repo - Repository.
-   * @param {Object} [options] - Options.
-   * @param {boolean} [options.fresh] - Ignore a cached repository.
-   * @returns {Promise<import("./git/index.js").GitRepository>}
-   */
-  async repositoryFor(repo, { fresh = false } = {}) {
-    const key = `${repo.full_name}@${repo.default_branch}`;
-    const cached = this.repositories.get(key);
-    if (cached && !fresh) return cached;
-    const repository = await openRepository(`https://github.com/${repo.full_name}.git`, {
-      token: this.api.token,
-      branch: repo.default_branch,
-      depth: 1,
-      timeoutMs: GIT_CLONE_TIMEOUT_MS,
-    });
-    this.repositories.set(key, repository);
-    return repository;
-  }
-
-  /** Drop a cached pack after a failed fetch. */
-  forgetRepository(repo) {
-    this.repositories.delete(`${repo.full_name}@${repo.default_branch}`);
+  async withGitClone(repo, { blobs = false } = {}, fn) {
+    if (typeof blobs === 'function') { fn = blobs; blobs = false; }
+    const dir = await mkdtemp(join(tmpdir(), 'orbit-git-'));
+    const url = `https://github.com/${repo.full_name}.git`;
+    const gitEnv = this.api.token ? {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'http.extraHeader',
+      GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`x-access-token:${this.api.token}`).toString('base64')}`,
+    } : {};
+    const args = [
+      '-c', 'advice.detachedHead=false',
+      'clone', '--quiet', '--depth=1', '--no-checkout',
+      '--single-branch', '--branch', repo.default_branch,
+    ];
+    if (!blobs) args.push('--filter=blob:none');
+    args.push(url, dir);
+    try {
+      await run('git', args, { env: gitEnv, timeoutMs: GIT_CLONE_TIMEOUT_MS, maxBuffer: 1024 * 1024 });
+      return await fn(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   /**
@@ -163,21 +280,39 @@ export class Indexer {
   }
 
   /**
-   * Index a repo's full tree through the pure-Node Git object store.
+   * Index a repo's full tree via a shallow git clone (no blob download).
    * @param {Repo} repo - Repo to index.
    * @returns {Promise<{entries: Array<Object>}>} Tree entries.
    */
   async indexTreeViaGit(repo) {
-    try {
-      console.log(`  shallow git fetch ${repo.full_name} (tree fallback)`);
-      const repository = await this.repositoryFor(repo, { fresh: true });
-      const entries = await repository.listTree(repo.default_branch);
+    console.log(`  shallow git fetch ${repo.full_name} (tree fallback)`);
+    return this.withGitClone(repo, { blobs: false }, async (dir) => {
+      const { stdout } = await run('git', ['ls-tree', '-r', '-l', '-z', 'HEAD'], {
+        cwd: dir,
+        timeoutMs: GIT_CLONE_TIMEOUT_MS,
+        maxBuffer: 256 * 1024 * 1024,
+      });
+      const entries = [];
+      for (const record of stdout.toString('utf8').split('\0')) {
+        if (!record) continue;
+        const tab = record.indexOf('\t');
+        if (tab < 0) continue;
+        const meta = record.slice(0, tab);
+        const filePath = record.slice(tab + 1);
+        const m = meta.match(/^(\d+)\s+(\S+)\s+([0-9a-f]+)\s+(.+)$/);
+        if (!m) continue;
+        const sizeText = m[4].trim();
+        entries.push({
+          path: filePath,
+          mode: m[1],
+          type: m[2],
+          sha: m[3],
+          size: sizeText === '-' ? null : Number(sizeText),
+        });
+      }
       console.log(`  ${entries.length} entries from Git tree`);
       return { entries };
-    } catch (error) {
-      this.forgetRepository(repo);
-      throw error;
-    }
+    });
   }
 
   /**
@@ -277,7 +412,7 @@ export class Indexer {
           error: missing > 0 ? `${missing} blob(s) missing from clone` : null,
         };
       } catch (error) {
-        if (this.isPermanentGitError(error.message)) {
+        if (this.isPermanentGitError(error.message || error.stderr || '')) {
           console.error(`  ${repo.full_name} is unavailable: ${error.message}`);
           await this.db.markContentFetched(repo.id, error.message);
           return { fetched: totalFetched, status: "unavailable", error: error.message };
@@ -360,43 +495,46 @@ export class Indexer {
   }
 
   /**
-   * Fetch contents from the pure-Node Git pack.
+   * Fetch contents via a shallow git clone and stream blobs by sha.
+   * No in-memory pack cache; blobs are batched to Mongo and released.
    * @param {Repo} repo - Repo to fetch.
    * @param {Array<TreeEntry>} pending - Pending entries.
    * @returns {Promise<{fetched: number, missing: number}>} Fetched and missing counts.
    */
   async fetchContentsViaGit(repo, pending) {
-    try {
-      console.log(`  ${repo.full_name} (${pending.length} files)`);
-      const repository = await this.repositoryFor(repo);
+    console.log(`  ${repo.full_name} (${pending.length} files)`);
+    const seen = new Set();
+    const entries = pending.filter((entry) => {
+      if (seen.has(entry.sha)) return false;
+      seen.add(entry.sha);
+      return true;
+    });
+    return this.withGitClone(repo, { blobs: true }, async (dir) => {
       let fetched = 0;
-      let missing = 0;
       let batch = [];
-
-      for (const entry of pending) {
-        const content = await repository.readBlob(entry.sha);
-        if (!content) {
-          missing++;
-          continue;
-        }
-        batch.push({ sha: entry.sha, content, size: content.length });
-        if (batch.length >= BLOB_BATCH_SIZE) {
-          await this.db.insertBlobs(batch);
-          fetched += batch.length;
-          batch = [];
-        }
-      }
-
-      if (batch.length > 0) {
+      const flush = async () => {
+        if (batch.length === 0) return;
         await this.db.insertBlobs(batch);
         fetched += batch.length;
-      }
+        batch = [];
+      };
 
-      return { fetched, missing };
-    } catch (error) {
-      this.forgetRepository(repo);
-      throw error;
-    }
+      for (const chunk of splitBlobChunks(entries)) {
+        const stdin = chunk.map((entry) => `${entry.sha}\n`).join('');
+        const { stdout } = await run('git', ['cat-file', '--batch'], {
+          cwd: dir,
+          stdin,
+          timeoutMs: 120000,
+          maxBuffer: CAT_FILE_BATCH_BYTES + chunk.length * 512,
+        });
+        for (const blob of parseCatFileBatch(stdout)) {
+          batch.push(blob);
+          if (batch.length >= BLOB_BATCH_SIZE) await flush();
+        }
+      }
+      await flush();
+      return { fetched, missing: entries.length - fetched };
+    });
   }
 
   /**

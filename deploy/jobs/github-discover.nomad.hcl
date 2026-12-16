@@ -23,7 +23,7 @@ job "github-discover" {
 
       config {
         command = "/usr/bin/env"
-        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/home/ken/mobile-os-shell-design/bin/msr", "github-runner.js"]
+        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/usr/bin/node", "github-runner.js"]
       }
 
       env {

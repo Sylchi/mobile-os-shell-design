@@ -1,4 +1,4 @@
-import * as std from 'qjs:std';
+import { std } from '../../lib/quickjs.manifest.js';
 import http from 'node:http';
 import https from 'node:https';
 import * as net from 'node:net';

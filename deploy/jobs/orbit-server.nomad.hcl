@@ -23,7 +23,7 @@ job "orbit-server" {
 
       config {
         command = "/usr/bin/env"
-        args    = ["-C", "/home/ken/mobile-os-shell-design", "/home/ken/mobile-os-shell-design/bin/msr", "server/server.mjs"]
+        args    = ["-C", "/home/ken/mobile-os-shell-design", "/usr/bin/node", "server/server.mjs"]
       }
 
       env {

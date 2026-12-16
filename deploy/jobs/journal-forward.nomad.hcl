@@ -23,7 +23,7 @@ job "journal-forward" {
 
       config {
         command = "/usr/bin/env"
-        args    = ["-C", "/home/ken/mobile-os-shell-design", "/home/ken/mobile-os-shell-design/bin/msr", "ingest/journal-forward.mjs"]
+        args    = ["-C", "/home/ken/mobile-os-shell-design", "/usr/bin/node", "ingest/journal-forward.mjs"]
       }
 
       env {

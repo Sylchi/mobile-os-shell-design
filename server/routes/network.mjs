@@ -1,5 +1,5 @@
-import * as std from 'qjs:std';
-import * as os from 'qjs:os';
+import { std } from '../../lib/quickjs.manifest.js';
+import { os } from '../../lib/quickjs.manifest.js';
 import { path, fileURLToPath, exists, readTextFile, readBinaryFile, mkdirp, writeTextFile } from '../../lib/quickjs.manifest.js';
 import { sendJson, wantMethod} from '../http.mjs';
 

@@ -164,6 +164,33 @@ test('ids discovered after the vocabulary scan are appended, not renumbered', as
   }
 });
 
+test('the count pass fills df/n for appended terms and is idempotent', async () => {
+  await wiki.dropWikiIndex(db);
+  await wiki.ensureWikiIndexes(db);
+
+  // Only the first article is sampled, so most terms are discovered while
+  // indexing and start with no counts.
+  await wiki.buildWikiVocabulary(db, { sample: 1, readSize: 1 });
+  const indexed = await wiki.indexWikiArticles(db, {});
+  assert.ok(indexed.addedTerms > 0);
+
+  const vocab = db.collection(wiki.VOCAB);
+  const before = await vocab.findOne({ t: 'delta' });
+  assert.ok(before, 'delta is appended while indexing');
+  assert.equal(before.df, 0, 'appended terms start without counts');
+
+  const first = await wiki.refreshWikiTermCounts(db);
+  assert.equal(first.docs, 4, 'every indexed article is scanned');
+  const delta = await vocab.findOne({ t: 'delta' });
+  assert.ok(delta.df >= 1 && delta.n >= 1, 'the count pass gives delta real counts');
+
+  const replay = await wiki.indexWikiArticles(db, {});
+  assert.equal(replay.docs, 0, 'a caught-up cursor reads nothing');
+  await wiki.refreshWikiTermCounts(db);
+  const again = await vocab.findOne({ t: 'delta' });
+  assert.deepEqual({ df: again.df, n: again.n }, { df: delta.df, n: delta.n }, 'counts are stable on replay');
+});
+
 test('the packed streams are smaller than the prose they encode', async () => {
   const stats = await wiki.wikiIndexStats(db);
   assert.equal(stats.stats.docs, 4);

@@ -1,4 +1,3 @@
-import * as std from 'qjs:std';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 
@@ -35,22 +34,22 @@ import {
  */
 
 /** Batch size for the Wikipedia cursor loop. */
-const BATCH = Number((std.getenv('WORLD_BATCH')) ?? 200);
+const BATCH = Number((process.env.WORLD_BATCH) ?? 200);
 
 /** Number of wiki shards. */
-const SHARDS = Math.max(1, Number((std.getenv('WORLD_SHARDS')) ?? 1));
+const SHARDS = Math.max(1, Number((process.env.WORLD_SHARDS) ?? 1));
 
 /** Zero-based shard index. */
-const SHARD = Math.min(SHARDS - 1, Math.max(0, Number((std.getenv('WORLD_SHARD')) ?? 0)));
+const SHARD = Math.min(SHARDS - 1, Math.max(0, Number((process.env.WORLD_SHARD) ?? 0)));
 
 /** Stage key. */
-const STAGE = (std.getenv('WORLD_STAGE')) ?? "article";
+const STAGE = (process.env.WORLD_STAGE) ?? "article";
 
 /** Whether to run a single pass (for testing). */
-const ONCE = (std.getenv('WORLD_ONCE')) === "1";
+const ONCE = (process.env.WORLD_ONCE) === "1";
 
 /** Idle sleep between idle cycles. */
-const IDLE_MS = Number((std.getenv('WORLD_IDLE_MS')) ?? 5000);
+const IDLE_MS = Number((process.env.WORLD_IDLE_MS) ?? 5000);
 
 /** Source key recorded on documents and events. */
 const SOURCE = "wikipedia";
@@ -584,5 +583,5 @@ async function main() {
 
 main().catch((error) => {
   console.error(error);
-  std.exit(1);
+  process.exit(1);
 });

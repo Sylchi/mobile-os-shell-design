@@ -23,7 +23,7 @@ job "google-sync" {
 
       config {
         command = "/usr/bin/env"
-        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/home/ken/mobile-os-shell-design/bin/msr", "google-runner.js"]
+        args    = ["-C", "/home/ken/mobile-os-shell-design/ingest", "/usr/bin/node", "google-runner.js"]
       }
 
       env {
