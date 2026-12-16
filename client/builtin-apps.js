@@ -1,18 +1,16 @@
-import { OrbitElement, html, nothing, define, styleMap } from './lib/element.js';
+import { OrbitElement, html, nothing, define } from './lib/element.js';
 import { icon } from './lib/icon.js';
 import { formatBytes } from './lib/format.js';
 import {
   accent,
   allowNotifications,
   clockAlarms,
-  navMode,
   reduceMotion,
   screenTimeout,
   setToggleValue,
   showLockNotifications,
   themeLight,
   toggles,
-  wallpaper,
 } from './stores/settings.js';
 import {
   applyBrightness,
@@ -35,8 +33,11 @@ import {
   wifiState,
 } from './stores/device.js';
 import { renderHeader, renderSearchField } from './apps/shared.js';
+import './globe-wallpaper.js';
 import './apps/functions.js';
 import './apps/local-mirror.js';
+import './apps/idb-explorer.js';
+import { isStaticMode } from './lib/runtime.js';
 import {
   describeCredential,
   getAuthStatus,
@@ -275,6 +276,12 @@ export class MusicApp extends OrbitElement {
   tab = 'Listen now';
   playing = false;
 
+  applyAction(action) {
+    if (action === 'play') this.playing = true;
+    else if (action === 'pause') this.playing = false;
+    this.requestUpdate();
+  }
+
   render() {
     return html`
       <div class="app-page">
@@ -339,7 +346,7 @@ const sections = [
   ['Network & internet', 'Wi-Fi, airplane mode', 'wifi'],
   ['Connected devices', 'Pair and connect Bluetooth', 'bluetooth'],
   ['Display & brightness', 'Dark theme and brightness', 'sun'],
-  ['Wallpaper & style', 'Colors, icons, home screen', 'image'],
+  ['Wallpaper & style', 'Globe shader and accent color', 'image'],
   ['Notifications', 'Alerts, do not disturb, lock screen', 'activity'],
   ['Battery', 'Power source and charge', 'battery'],
   ['Storage', 'Local MongoDB data', 'files'],
@@ -353,7 +360,6 @@ export class SettingsApp extends OrbitElement {
 
   query = '';
   view = '';
-  wallpapers = [];
   auth = null;
   platformAuth = false;
   securityLoading = false;
@@ -364,7 +370,6 @@ export class SettingsApp extends OrbitElement {
   wifiPassword = '';
   networkMessage = '';
   networkError = '';
-  #loadedWallpapers = false;
   #loadedSecurity = false;
   #networkView = '';
 
@@ -372,8 +377,6 @@ export class SettingsApp extends OrbitElement {
     this.subscribeStore(toggles);
     this.subscribeStore(themeLight);
     this.subscribeStore(accent);
-    this.subscribeStore(wallpaper);
-    this.subscribeStore(navMode);
     this.subscribeStore(brightness);
     this.subscribeStore(stats);
     this.subscribeStore(systemInfo);
@@ -383,17 +386,6 @@ export class SettingsApp extends OrbitElement {
     this.subscribeStore(allowNotifications);
     this.subscribeStore(showLockNotifications);
     this.subscribeStore(screenTimeout);
-    fetch(new URL('../wallpapers/index.json', import.meta.url))
-      .then(response => response.json())
-      .then(list => {
-        if (this.#loadedWallpapers) return;
-        this.#loadedWallpapers = true;
-        this.wallpapers = Array.isArray(list) ? list : [];
-        this.requestUpdate();
-      })
-      .catch(() => {
-        this.#loadedWallpapers = true;
-      });
   }
 
   goBack() {
@@ -984,7 +976,12 @@ export class SettingsApp extends OrbitElement {
     if (view.startsWith('Wallpaper')) {
       return html`
         <div class="wallpaper-options">
-          <div class="wallpaper-preview" style=${styleMap({ 'background-image': `url("${wallpaper.get() ?? './orbit-wallpaper.png'}")` })}></div>
+          <orbit-wallpaper
+            class="wallpaper-preview"
+            .accent=${accent.get()}
+            .light=${themeLight.get()}
+            .preview=${true}
+          ></orbit-wallpaper>
           ${[
             ['Sea glass', '#73b9a2'],
             ['Glacier', '#82a5dc'],
@@ -994,22 +991,8 @@ export class SettingsApp extends OrbitElement {
           )}
         </div>
         <div class="wallpaper-switcher">
-          <div class="section-label">WALLPAPERS · ${this.wallpapers.length}</div>
-          <div class="wallpaper-grid">
-            ${this.wallpapers.map(
-              item => html`
-                <button
-                  class=${wallpaper.get() === item.file ? 'selected' : ''}
-                  @click=${() => wallpaper.set(item.file)}
-                  title=${item.alt}
-                >
-                  <img src=${item.thumb} alt=${item.alt} loading="lazy" />
-                  <small>${item.author}</small>
-                </button>
-              `,
-            )}
-          </div>
-          <p class="wallpaper-status">Selected · ${wallpaper.get() ?? './orbit-wallpaper.png'}</p>
+          <div class="section-label">GLOBE SHADER</div>
+          <p class="wallpaper-status">Live procedural wallpaper · follows your accent color</p>
         </div>
       `;
     }
@@ -1045,10 +1028,12 @@ export class SettingsApp extends OrbitElement {
           )}
         </div>
         <p class="local-note">
-          MongoDB is the source of truth. Settings also keep an IndexedDB mirror so the shell
-          boots from the last known state and queues edits while the bridge is offline.
+          ${isStaticMode()
+            ? 'IndexedDB is the source of truth in this build. The orbit-browser database stores shell data and orbit-local mirrors state, queued writes and cached pages.'
+            : 'MongoDB is the source of truth. Settings also keep an IndexedDB mirror so the shell boots from the last known state and queues edits while the bridge is offline.'}
         </p>
         <orbit-local-mirror></orbit-local-mirror>
+        <orbit-idb-explorer></orbit-idb-explorer>
       `;
     }
     if (view.startsWith('Privacy')) {
@@ -1098,16 +1083,6 @@ export class SettingsApp extends OrbitElement {
     if (view.startsWith('Accessibility')) {
       return html`
         <div class="setting-card">
-          <div class="setting-line setting-line-stack">
-            <span class="setting-copy">
-              <b>Navigation mode</b>
-              <small>Gesture uses edge swipes; 3-button adds Back, Home and Recents keys.</small>
-            </span>
-            <select aria-label="Navigation mode" .value=${navMode.get()} @change=${event => navMode.set(event.target.value)}>
-              <option value="gesture">Gesture navigation</option>
-              <option value="buttons">3-button navigation</option>
-            </select>
-          </div>
           ${this.settingToggle(
             'Reduce motion',
             reduceMotion.get(),
@@ -1160,7 +1135,7 @@ export class SettingsApp extends OrbitElement {
       'Network & internet': 'Choose a Wi-Fi network and control airplane mode.',
       'Connected devices': 'Pair, connect and remove Bluetooth devices.',
       'Display & brightness': 'Dark theme and screen brightness.',
-      'Wallpaper & style': 'Choose a wallpaper and accent color.',
+      'Wallpaper & style': 'Globe shader and accent color.',
       Notifications: 'Control alerts, do not disturb and lock-screen previews.',
       Battery: 'Power source and battery charge reported by the host.',
       Storage: 'What is stored in MongoDB and the local mirror.',

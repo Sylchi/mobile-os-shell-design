@@ -8,6 +8,7 @@ export const navMode = mongoAtom('nav-mode', 'gesture');
 export const themeLight = mongoAtom('theme-light', false);
 export const homeWidget = mongoAtom('home-widget', false);
 export const hiddenHomeApps = mongoAtom('hidden-home-apps', []);
+export const floatingLayout = mongoAtom('floating-layout', {});
 
 /**
  * Quick-setting keys are the contract between the shade, Settings and the

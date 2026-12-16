@@ -1,0 +1,2784 @@
+import {
+  OrbitElement,
+  html,
+  nothing,
+  define,
+  ref,
+  live,
+  repeat,
+  classMap,
+  styleMap,
+} from './lib/element.js';
+import { icon } from './lib/icon.js';
+import { apps, canonicalAppId } from './app-registry.js';
+import { apiGet, apiPost } from './lib/api-client.js';
+import { getContacts, getEntities } from './lib/data-client.js';
+import { buildAnswer } from './lib/assistant.js';
+import { callEntity } from './lib/reach.js';
+import { systemInfo, time, wifiState, bluetoothState } from './stores/device.js';
+import {
+  clearAssistantSession,
+  readAssistantSession,
+  saveAssistantSession,
+  streamAssistantReply,
+} from './lib/assistant-stream.js';
+
+/*
+ * The omnibar is the shell's persistent conversation layer.
+ *
+ * It is a single glass pill when idle. Focusing it opens the fused deck:
+ * on landscape the keys split into two banks around a centre spine that is the
+ * omnibar itself; on portrait the deck stacks the omnibar above a compact
+ * keyboard. The keyboard is ours (inputmode="none"), so no native OSK fights
+ * the layout, while hardware keyboards still type into the real <input>.
+ *
+ * Layouts: Estonian (letters + ä ö ü õ š ž), numbers, and a programming layer
+ * with brackets, operators, arrows, Tab/Esc/Del. Long-press a key for accent
+ * or symbol alternates; long-press the field or a message for the selection
+ * context menu. Emoji and clipboard live in switchable keyboard panels.
+ */
+
+const SPLIT_LAYOUTS = {
+  abc: {
+    left: [
+      ['q', 'w', 'e', 'r', 't', 'y'],
+      ['a', 's', 'd', 'f', 'g', 'h'],
+      ['z', 'x', 'c', 'v', 'b'],
+    ],
+    right: [
+      ['u', 'i', 'o', 'p', 'ü', 'õ'],
+      ['j', 'k', 'l', 'ö', 'ä'],
+      ['n', 'm', 'š', 'ž'],
+    ],
+  },
+  num: {
+    left: [
+      ['1', '2', '3', '4', '5'],
+      ['-', '+', '=', '/', '*'],
+      ['(', ')', '[', ']', '{'],
+    ],
+    right: [
+      ['6', '7', '8', '9', '0'],
+      ['%', '$', '&', '@', '#'],
+      ['.', ',', '?', '!', ':'],
+    ],
+  },
+  sym: {
+    left: [
+      ['`', '~', '!', '@', '#', '$'],
+      ['%', '^', '&', '*', '\\', '|'],
+      ['{', '}', '[', ']', '<', '>'],
+    ],
+    right: [
+      ['-', '_', '=', '+', '/', '?'],
+      ['(', ')', ':', ';', '"', "'"],
+      ['←', '↓', '↑', '→', '⇥', '⌦'],
+    ],
+  },
+};
+
+const COMPACT_LAYOUTS = {
+  abc: [
+    ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', 'ü', 'õ'],
+    ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'ö', 'ä'],
+    ['z', 'x', 'c', 'v', 'b', 'n', 'm', 'š', 'ž'],
+  ],
+  num: [
+    ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+    ['-', '+', '=', '/', '*', '(', ')', '[', ']', '{'],
+    ['}', '.', ',', '?', '!', ':', ';', '"', "'", '@'],
+  ],
+  sym: [
+    ['`', '~', '!', '@', '#', '$', '%', '^', '&', '*'],
+    ['-', '_', '=', '+', '(', ')', '[', ']', '{', '}'],
+    ['\\', '|', '<', '>', '/', '?', ':', ';', '"', "'"],
+    ['←', '↓', '↑', '→', '⇥', '⌦', 'Esc'],
+  ],
+};
+
+const ACTION_CHARS = {
+  '←': { type: 'action', action: 'left', repeat: true, label: '←' },
+  '→': { type: 'action', action: 'right', repeat: true, label: '→' },
+  '↑': { type: 'action', action: 'up', repeat: true, label: '↑' },
+  '↓': { type: 'action', action: 'down', repeat: true, label: '↓' },
+  '⇥': { type: 'action', action: 'tab', label: 'Tab' },
+  '⌦': { type: 'action', action: 'delete', repeat: true, label: 'Del' },
+  '⌫': { type: 'action', action: 'backspace', repeat: true, label: '⌫' },
+  '↵': { type: 'action', action: 'enter', label: '↵' },
+  Esc: { type: 'action', action: 'escape', label: 'Esc' },
+};
+
+const KEY_ALTERNATES = {
+  a: ['ä', 'á', 'à', 'â', 'ã', 'å'],
+  c: ['č', 'ç', 'ć'],
+  e: ['é', 'è', 'ê', 'ë'],
+  g: ['ğ'],
+  i: ['í', 'ì', 'î', 'ï'],
+  l: ['ł', 'ľ'],
+  n: ['ñ', 'ń', 'ň'],
+  o: ['ö', 'õ', 'ó', 'ò', 'ô', 'ø'],
+  s: ['š', 'ś', 'ß'],
+  u: ['ü', 'ú', 'ù', 'û'],
+  y: ['ý', 'ÿ'],
+  z: ['ž', 'ź', 'ż'],
+  '-': ['–', '—', '−'],
+  '.': ['…', '·'],
+  ',': ['«', '‹'],
+  '?': ['¿'],
+  '!': ['¡'],
+  '/': ['÷', '⁄'],
+  '*': ['×', '•'],
+  '=': ['≠', '≈'],
+  '+': ['±'],
+  '<': ['≤'],
+  '>': ['≥'],
+  '(': ['[', '{'],
+  ')': [']', '}'],
+  '"': ['“', '”', '„'],
+  "'": ['‘', '’', '`'],
+  $: ['€', '£', '¥', '₿'],
+  '#': ['№'],
+  '&': ['§'],
+  '%': ['‰'],
+  '^': ['ˆ'],
+  '~': ['≈'],
+  '\\': ['/'],
+  '|': ['¦'],
+};
+
+const EMOJI_GROUPS = [
+  {
+    id: 'smileys',
+    label: 'Smileys',
+    emojis: [
+      '😀', '😁', '😂', '🤣', '😊', '😇', '🙂', '🙃', '😉', '😍',
+      '🥰', '😘', '😎', '🤩', '🥳', '😏', '😌', '😔', '😢', '😭',
+      '😤', '😡', '🤯', '🥺', '🤔', '🤫', '🤗', '😴', '😷', '🥴',
+    ],
+  },
+  {
+    id: 'hands',
+    label: 'Hands',
+    emojis: ['👍', '👎', '👌', '✌️', '🤞', '🤟', '🤘', '👏', '🙌', '🤝', '🙏', '💪', '✍️', '👀', '🧠', '🫶', '☝️', '👉', '👈', '🖐️'],
+  },
+  {
+    id: 'hearts',
+    label: 'Hearts',
+    emojis: ['❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '💔', '❣️', '💕', '💞', '💓', '💗', '💖', '💘', '💝', '✨', '💫', '⭐'],
+  },
+  {
+    id: 'nature',
+    label: 'Nature',
+    emojis: ['🌙', '☀️', '🌤️', '🌧️', '⛈️', '❄️', '🔥', '🌊', '🌈', '🌸', '🌿', '🍀', '🌲', '🌵', '🐱', '🐶', '🦊', '🦉', '🐝', '🦋'],
+  },
+  {
+    id: 'food',
+    label: 'Food',
+    emojis: ['☕', '🍵', '🧋', '🍺', '🍷', '🍕', '🍔', '🍜', '🍣', '🍎', '🍌', '🍓', '🍰', '🍪', '🥑', '🍞', '🧀', '🍿'],
+  },
+  {
+    id: 'activity',
+    label: 'Activity',
+    emojis: ['⚽', '🏀', '🎮', '🎧', '🎵', '🎸', '🏃', '🚴', '🧘', '🎯', '🏆', '🎉', '🎊', '🎁', '🎈'],
+  },
+  {
+    id: 'travel',
+    label: 'Travel',
+    emojis: ['🚀', '✈️', '🚗', '🚲', '🚂', '🚢', '🏠', '🏢', '🌍', '🗺️', '📍', '🏖️', '⛰️', '🌃'],
+  },
+  {
+    id: 'symbols',
+    label: 'Symbols',
+    emojis: ['✅', '❌', '⚠️', '❗', '❓', '💡', '🔒', '🔑', '📌', '📎', '🔔', '🔕', '⚡', '♻️', '➕', '➖', '💯', '🆗'],
+  },
+];
+
+const EXAMPLES = [
+  'What do you know from my database right now?',
+  'Summarize my unread messages',
+  'What is on my calendar next?',
+  'Show recent OpenCode sessions for this project',
+];
+
+const QUICK_PROMPTS = [
+  'What is on my calendar next?',
+  'Summarize my unread messages',
+  'Open Settings',
+  'Play music',
+];
+
+const WORD_CHAR = /[\p{L}\p{N}_'’-]/u;
+const LETTER_CHAR = /^[a-zäöüõšž]$/i;
+const CLIPBOARD_KEY = 'orbit-clipboard-history';
+const EMOJI_RECENT_KEY = 'orbit-emoji-recent';
+
+export class OrbitOmnibar extends OrbitElement {
+  // Every piece of view state is reactive: classes, visibility, panel mode,
+  // keyboard layer and popup placement all render from these fields. No CSS
+  // reaches into the omnibar from outside, and no DOM is patched by hand.
+  static properties = {
+    active: { type: Boolean },
+    open: { state: true },
+    osk: { state: true },
+    hidden: { state: true },
+    layer: { state: true },
+    shift: { state: true },
+    draft: { state: true },
+    messages: { state: true },
+    busy: { state: true },
+    busyLabel: { state: true },
+    panel: { state: true },
+    emojiCategory: { state: true },
+    emojiRecent: { state: true },
+    clipboardHistory: { state: true },
+    clipboardStatus: { state: true },
+    popup: { state: true },
+    menu: { state: true },
+    dragging: { state: true },
+    dragY: { state: true },
+    autoOsk: { state: true },
+    contacts: { state: true },
+    entities: { state: true },
+    commandHistory: { state: true },
+  };
+
+  #input = null;
+  #thread = null;
+  #layer = null;
+  #observedShell = null;
+  #resizeObserver = null;
+  #messageId = 0;
+  #press = null;
+  #textPress = null;
+  #menuText = '';
+  #menuElement = null;
+  #savedSelection = null;
+  #stateSignature = '';
+  #hardwareKeyboard = false;
+  #inputPress = false;
+  #autoOskOpen = false;
+  #runId = 0;
+  #streamAbort = null;
+
+  constructor() {
+    super();
+    // Assign reactive defaults in the constructor rather than as class fields:
+    // class fields shadow Lit's property accessors and stop updates.
+    this.active = false;
+    this.open = false;
+    this.osk = false;
+    this.hidden = false;
+    this.layer = 'abc';
+    this.shift = false;
+    this.draft = '';
+    this.messages = [];
+    this.busy = false;
+    this.busyLabel = 'Asking OpenCode…';
+    this.panel = '';
+    this.emojiCategory = 'smileys';
+    this.emojiRecent = [];
+    this.clipboardHistory = [];
+    this.clipboardStatus = '';
+    this.popup = null;
+    this.menu = null;
+    this.dragging = false;
+    this.dragY = 0;
+    this.autoOsk = false;
+    this.contacts = [];
+    this.entities = [];
+    this.commandHistory = [];
+  }
+
+  onConnected() {
+    for (const store of [time, systemInfo, wifiState, bluetoothState]) this.subscribeStore(store);
+    void this.#refreshDirectory();
+    void this.#refreshHistory();
+    this.on(window, 'orbit-entities', () => void this.#refreshDirectory());
+    this.on(window, 'resize', () => this.#syncLayerBounds());
+    if (typeof ResizeObserver !== 'undefined') {
+      this.#resizeObserver = new ResizeObserver(() => this.#syncLayerBounds());
+    }
+
+    try {
+      const recent = JSON.parse(localStorage.getItem(EMOJI_RECENT_KEY) || '[]');
+      this.emojiRecent = Array.isArray(recent) ? recent.slice(0, 30) : [];
+    } catch {
+      this.emojiRecent = [];
+    }
+    try {
+      const history = JSON.parse(localStorage.getItem(CLIPBOARD_KEY) || '[]');
+      this.clipboardHistory = Array.isArray(history) ? history.slice(0, 30) : [];
+    } catch {
+      this.clipboardHistory = [];
+    }
+
+    // Tap outside collapses the conversation and keyboard; the pill stays.
+    this.on(document, 'pointerdown', event => {
+      if (event.target instanceof Element && event.target.closest('.orbit-omnibar')) return;
+      if (this.menu) this.closeMenu();
+      if (this.popup) this.closeKeyPopup();
+      if (!this.open) return;
+      this.open = false;
+      this.osk = false;
+      this.panel = '';
+      this.#autoOskOpen = false;
+    });
+
+    this.onCleanup(() => {
+      this.#runId += 1;
+      this.#streamAbort?.abort();
+      this.#streamAbort = null;
+      this.#resizeObserver?.disconnect();
+      this.#resizeObserver = null;
+      this.#observedShell = null;
+    });
+
+    // Auto-open the on-screen deck only on touch-first hardware. A fine
+    // pointer + hover (laptop/desktop) or any real keyboard event marks a
+    // physical keyboard as present, so the deck stays compact there.
+    this.#refreshAutoOsk();
+    const fineQuery = window.matchMedia?.('(any-hover: hover) and (any-pointer: fine)');
+    const coarseQuery = window.matchMedia?.('(any-pointer: coarse)');
+    const onMediaChange = () => this.#refreshAutoOsk();
+    fineQuery?.addEventListener?.('change', onMediaChange);
+    coarseQuery?.addEventListener?.('change', onMediaChange);
+    this.onCleanup(() => {
+      fineQuery?.removeEventListener?.('change', onMediaChange);
+      coarseQuery?.removeEventListener?.('change', onMediaChange);
+    });
+    this.on(
+      window,
+      'pointerup',
+      () => {
+        this.#inputPress = false;
+      },
+      true,
+    );
+    this.on(
+      window,
+      'pointercancel',
+      () => {
+        this.#inputPress = false;
+      },
+      true,
+    );
+    this.on(
+      window,
+      'keydown',
+      event => {
+        if (!event.key || event.key === 'Unidentified') return;
+        if (this.#hardwareKeyboard) return;
+        this.#hardwareKeyboard = true;
+        const wasAutoOsk = this.autoOsk;
+        this.#refreshAutoOsk();
+        // If the deck only opened because the device looked touch-only,
+        // fold it away as soon as a physical keyboard starts typing.
+        if (wasAutoOsk && this.#autoOskOpen && this.osk) this.osk = false;
+        this.#autoOskOpen = false;
+      },
+      true,
+    );
+
+    this.on(document, 'copy', () => this.captureDocumentSelection());
+    this.on(document, 'cut', () => this.captureDocumentSelection());
+
+    this.on(
+      document,
+      'keydown',
+      event => {
+        if (event.key !== 'Escape') return;
+        if (this.menu) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.closeMenu();
+        } else if (this.popup) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.closeKeyPopup();
+        }
+      },
+      true,
+    );
+  }
+
+  willUpdate(changed) {
+    // Leaving the home surface (app launch, shade, lock…) folds the omnibar.
+    if (changed.has('active') && !this.active) {
+      this.open = false;
+      this.osk = false;
+      this.panel = '';
+      this.#autoOskOpen = false;
+      this.menu = null;
+      this.popup = null;
+      this.#clearKeyPress(false);
+      this.#cancelTextPress();
+      this.#input?.blur();
+    }
+  }
+
+  #syncLayerBounds() {
+    const layer = this.#layer;
+    const shell = this.querySelector('.omnibar-shell');
+    if (!layer || !shell) return;
+    if (this.#resizeObserver && shell !== this.#observedShell) {
+      this.#resizeObserver.disconnect();
+      this.#resizeObserver.observe(shell);
+      this.#observedShell = shell;
+    }
+    const strip = this.querySelector('.om-status-strip');
+    const stripBottom = strip?.getBoundingClientRect().bottom || 0;
+    const topClear = Math.max(44, stripBottom + 12);
+    const max = Math.max(0, Math.floor(shell.getBoundingClientRect().top - 10 - topClear));
+    layer.style.setProperty('--om-layer-max', `${max}px`);
+  }
+
+  updated() {
+    if (this.#thread && this.open) {
+      // Follow new messages, but keep the greeting/examples at the top.
+      this.#thread.scrollTop = this.messages.length || this.busy ? this.#thread.scrollHeight : 0;
+    }
+    this.#syncLayerBounds();
+    const state = {
+      active: this.active,
+      open: this.open,
+      osk: this.osk,
+      hidden: this.hidden,
+      panel: this.panel,
+      layer: this.layer,
+    };
+    const signature = `${+state.active}${+state.open}${+state.osk}${+state.hidden}|${state.panel}|${state.layer}`;
+    if (signature !== this.#stateSignature) {
+      this.#stateSignature = signature;
+      this.dispatchEvent(new CustomEvent('orbit-omnibar-state', { detail: state, bubbles: true, composed: true }));
+    }
+  }
+
+  get batteryLevel() {
+    const battery = systemInfo.get()?.battery;
+    return Number.isFinite(battery?.percent) ? battery.percent : null;
+  }
+
+  renderStatusStrip() {
+    const level = this.batteryLevel;
+    const battery = systemInfo.get()?.battery;
+    const wifi = wifiState.get() || {};
+    const bluetooth = bluetoothState.get() || {};
+    const powerLabel = level != null ? `${Math.round(level)}%` : battery?.acPresent ? 'AC' : '—';
+    return html`
+      <button
+        type="button"
+        class="om-status-strip"
+        aria-label="Open notifications and quick settings"
+        @click=${() => this.#openShade()}
+      >
+        <span class="om-status-group">
+          <span class="om-status-time">${time.get()}</span>
+          <span class="status-dot"></span>
+        </span>
+        <span class="om-status-group om-status-icons">
+          ${bluetooth.powered
+            ? icon('bluetooth', 13)
+            : icon('bluetooth-off', 13, { className: 'status-icon-off' })}
+          ${icon('signal', 15)}
+          ${wifi.powered
+            ? icon('wifi', 15)
+            : icon('wifi-off', 15, { className: 'status-icon-off' })}
+          <span class="battery-shell">
+            <span style=${`width:${level != null ? Math.max(6, Math.min(100, level)) : 0}%`}></span>
+          </span>
+          <span class="om-status-battery-label">${powerLabel}</span>
+        </span>
+      </button>
+    `;
+  }
+
+  #shouldAutoOsk() {
+    const hasTouch =
+      (navigator.maxTouchPoints || 0) > 0 || Boolean(window.matchMedia?.('(any-pointer: coarse)').matches);
+    if (!hasTouch) return false;
+    if (this.#hardwareKeyboard) return false;
+    if (window.matchMedia?.('(any-hover: hover) and (any-pointer: fine)').matches) return false;
+    return true;
+  }
+
+  #refreshAutoOsk() {
+    const next = this.#shouldAutoOsk();
+    if (this.autoOsk !== next) this.autoOsk = next;
+    return next;
+  }
+
+  /** Called by the shell (home pill / Cmd-K). */
+  openOmnibar() {
+    if (!this.active) return;
+    this.hidden = false;
+    this.open = true;
+    const auto = this.#refreshAutoOsk();
+    this.osk = auto;
+    this.#autoOskOpen = auto;
+    this.panel = '';
+    window.requestAnimationFrame(() => this.#focusInput());
+  }
+
+  /** Open the emoji selector from the compact pill without forcing the keys. */
+  openEmojiPicker() {
+    this.hidden = false;
+    this.open = true;
+    this.showPanel('emoji');
+    window.requestAnimationFrame(() => this.#focusInput());
+  }
+
+  #openFromInput() {
+    this.#inputPress = false;
+    this.hidden = false;
+    this.open = true;
+    if (this.panel) this.panel = '';
+    if (this.#refreshAutoOsk()) {
+      this.osk = true;
+      this.#autoOskOpen = true;
+    }
+    if (document.activeElement !== this.#input) this.#focusInput();
+  }
+
+  #focusInput() {
+    const input = this.#input;
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    const end = this.draft.length;
+    try {
+      input.setSelectionRange(end, end);
+    } catch {
+      // Some browsers refuse selection changes on hidden inputs.
+    }
+    this.#savedSelection = { start: end, end };
+  }
+
+  #dismiss() {
+    if (this.hidden) return;
+    if (this.panel) {
+      this.panel = '';
+    } else if (this.osk) {
+      this.osk = false;
+      this.#autoOskOpen = false;
+    } else if (this.open) {
+      this.open = false;
+      this.#autoOskOpen = false;
+    } else {
+      this.hidden = true;
+    }
+  }
+
+  toggleOsk() {
+    this.osk = !this.osk;
+    this.#autoOskOpen = false;
+    if (this.osk) {
+      this.hidden = false;
+      this.open = true;
+      window.requestAnimationFrame(() => this.#focusInput());
+    } else {
+      this.panel = '';
+    }
+  }
+
+  restore() {
+    this.hidden = false;
+    this.open = true;
+    const auto = this.#refreshAutoOsk();
+    this.osk = auto;
+    this.#autoOskOpen = auto;
+    this.panel = '';
+    window.requestAnimationFrame(() => this.#focusInput());
+  }
+
+  /** Slide the whole deck away; the small "Ask" chip brings it back. */
+  hide() {
+    this.hidden = true;
+    this.open = false;
+    this.osk = false;
+    this.#autoOskOpen = false;
+    this.panel = '';
+    this.closeMenu();
+    this.closeKeyPopup();
+    this.#clearKeyPress(false);
+    this.#input?.blur();
+  }
+
+  closeThread() {
+    this.open = false;
+    this.osk = false;
+    this.#autoOskOpen = false;
+    this.panel = '';
+    this.closeMenu();
+    this.closeKeyPopup();
+    this.#cancelTextPress();
+    this.#clearKeyPress(false);
+    this.#input?.blur();
+  }
+
+  clearThread() {
+    this.#cancelAssistantRun();
+    this.messages = [];
+    this.busy = false;
+    this.busyLabel = '';
+    clearAssistantSession();
+  }
+
+  #cancelAssistantRun() {
+    this.#runId += 1;
+    this.#streamAbort?.abort();
+    this.#streamAbort = null;
+  }
+
+  #patchMessage(id, patch) {
+    this.messages = this.messages.map(message =>
+      message.id === id ? { ...message, ...patch } : message,
+    );
+  }
+
+  /* --------------------------------------------- database suggestions */
+
+  async #refreshDirectory() {
+    try {
+      const [entities, contacts] = await Promise.all([
+        getEntities().catch(() => []),
+        getContacts({ limit: 200 }).catch(() => []),
+      ]);
+      if (Array.isArray(entities)) this.entities = entities;
+      if (Array.isArray(contacts)) this.contacts = contacts;
+    } catch {
+      // Keep the latest known directory; the omnibar still works offline.
+    }
+  }
+
+  async #refreshHistory() {
+    try {
+      const data = await apiGet('/api/commands?limit=24');
+      const rows = Array.isArray(data?.commands) ? data.commands : [];
+      const next = [];
+      const seen = new Set();
+      for (const row of rows) {
+        const action = String(row?.request?.action ?? '').trim();
+        if (!action) continue;
+        const value = row?.request?.value ?? null;
+        const key = `${action}:${typeof value === 'string' ? value : JSON.stringify(value)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        next.push({
+          action,
+          value,
+          at: row?.request?.at ?? '',
+          status: row?.status || 'requested',
+        });
+        if (next.length >= 12) break;
+      }
+      this.commandHistory = next;
+    } catch {
+      // The local optimistic history stays visible if the log is unreachable.
+    }
+  }
+
+  #logCommand(action, value = null) {
+    const name = String(action ?? '').trim();
+    if (!name) return;
+    const entry = { action: name, value: value ?? null, at: new Date().toISOString() };
+    const key = `${name}:${typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value)}`;
+    this.commandHistory = [
+      entry,
+      ...this.commandHistory.filter(
+        item => `${item.action}:${typeof item.value === 'string' ? item.value : JSON.stringify(item.value)}` !== key,
+      ),
+    ].slice(0, 12);
+    apiPost('/api/commands', { action: name, value: entry.value, source: 'omnibar' })
+      .then(() => this.#refreshHistory())
+      .catch(() => {
+        // The command itself already ran; history sync is best-effort.
+      });
+  }
+
+  #normalizeCommand(raw) {
+    return String(raw ?? '')
+      .trim()
+      .replace(/^\//, '')
+      .replace(/\s+/g, ' ');
+  }
+
+  #findApp(term) {
+    const needle = String(term ?? '').trim().toLowerCase();
+    if (!needle) return null;
+    const id = canonicalAppId(needle);
+    return (
+      apps.find(app => app.label.toLowerCase() === needle || app.id === id || app.id === needle) ||
+      apps.find(
+        app =>
+          app.label.toLowerCase().startsWith(needle) ||
+          app.id.startsWith(needle) ||
+          app.subtitle.toLowerCase().includes(needle),
+      ) ||
+      null
+    );
+  }
+
+  #findEntity(target) {
+    const needle = String(target ?? '').trim().toLowerCase();
+    if (!needle) return null;
+    const entities = this.entities ?? [];
+    const byId = entities.find(entity => String(entity.id).toLowerCase() === needle);
+    if (byId) return byId;
+    const exact = entities.find(entity => String(entity.name || '').toLowerCase() === needle);
+    if (exact) return exact;
+    const contact = (this.contacts ?? []).find(
+      item =>
+        String(item.id).toLowerCase() === needle ||
+        String(item.name || '').toLowerCase() === needle,
+    );
+    if (contact) {
+      const linked = entities.find(
+        entity => entity.contactId === contact.id || (contact.entityId && entity.id === contact.entityId),
+      );
+      if (linked) return linked;
+    }
+    return (
+      entities.find(entity => String(entity.name || '').toLowerCase().startsWith(needle)) ||
+      entities.find(entity => String(entity.name || '').toLowerCase().includes(needle)) ||
+      null
+    );
+  }
+
+  #entityName(value) {
+    const entity = this.#findEntity(value);
+    if (entity?.name) return entity.name;
+    return String(value ?? '').trim();
+  }
+
+  #callCandidates(term = '') {
+    const needle = String(term ?? '').trim().toLowerCase();
+    const out = [];
+    const seenEntities = new Set();
+    const contacts = this.contacts ?? [];
+    for (const entity of this.entities ?? []) {
+      const name = String(entity.name || '').trim() || 'Unnamed';
+      if (needle && !name.toLowerCase().includes(needle)) continue;
+      const contact = contacts.find(
+        item => item.id === entity.contactId || item.entityId === entity.id,
+      );
+      const endpoints = entity.endpoints?.length ?? 0;
+      const reach = endpoints
+        ? `${endpoints} endpoint${endpoints === 1 ? '' : 's'}`
+        : 'No Orbit card yet · Open People';
+      out.push({
+        key: `entity:${entity.id}`,
+        entity,
+        name,
+        detail: [contact?.phones?.[0] || contact?.detail, reach].filter(Boolean).join(' · '),
+        callable: endpoints > 0,
+      });
+      seenEntities.add(String(entity.id));
+    }
+    for (const contact of contacts) {
+      const name = String(contact.name || '').trim() || 'Unnamed contact';
+      const hay = [name, ...(contact.phones ?? []), ...(contact.emails ?? [])]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (needle && !hay.includes(needle)) continue;
+      const linked = (this.entities ?? []).find(
+        entity => entity.contactId === contact.id || (contact.entityId && entity.id === contact.entityId),
+      );
+      if (linked && seenEntities.has(String(linked.id))) continue;
+      if (linked) {
+        const endpoints = linked.endpoints?.length ?? 0;
+        out.push({
+          key: `entity:${linked.id}`,
+          entity: linked,
+          name: linked.name || name,
+          detail: [
+            contact.phones?.[0] || contact.detail,
+            endpoints
+              ? `${endpoints} endpoint${endpoints === 1 ? '' : 's'}`
+              : 'No Orbit card yet · Open People',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          callable: endpoints > 0,
+        });
+        seenEntities.add(String(linked.id));
+        continue;
+      }
+      out.push({
+        key: `contact:${contact.id}`,
+        contact,
+        name,
+        detail: [contact.phones?.[0] || contact.detail, 'Open People'].filter(Boolean).join(' · '),
+        callable: false,
+      });
+      if (out.length >= 8) break;
+    }
+    return out.slice(0, 6);
+  }
+
+  #callSuggestion(candidate) {
+    return {
+      id: `call:${candidate.key}`,
+      label: `Call ${candidate.name}`,
+      detail: candidate.detail,
+      icon: 'phone',
+      color: '#58c4a3',
+      action: () => {
+        void this.#invokeCall(candidate.entity ? candidate.entity.id : candidate.name);
+      },
+    };
+  }
+
+  #historyLabel(item) {
+    if (!item || !item.action) return '';
+    const value = item.value == null ? '' : String(item.value).trim();
+    switch (item.action) {
+      case 'ask':
+        return value ? `Ask: ${value}` : '';
+      case 'open': {
+        if (!value) return '';
+        const app = this.#findApp(value);
+        return `Open ${app?.label || value}`;
+      }
+      case 'call':
+        return value ? `Call ${this.#entityName(value)}` : '';
+      case 'message':
+        return value ? `Message ${value}` : 'Open messages';
+      case 'play':
+        return 'Play music';
+      case 'pause':
+        return 'Pause music';
+      case 'shade':
+        return 'Open notifications';
+      default:
+        return '';
+    }
+  }
+
+  #historySuggestion(item) {
+    const label = this.#historyLabel(item);
+    if (!label) return null;
+    return {
+      id: `history:${item.action}:${String(item.value ?? '')}`,
+      label,
+      detail: 'Recent command',
+      icon: 'history',
+      color: '#8fb8d8',
+      action: () => this.#runHistory(item),
+    };
+  }
+
+  #runHistory(item) {
+    const value = item?.value == null ? '' : String(item.value).trim();
+    switch (item?.action) {
+      case 'ask':
+        if (value) {
+          this.draft = value;
+          void this.submit();
+        }
+        break;
+      case 'open':
+        this.#runOpen(value);
+        break;
+      case 'call':
+        if (value) void this.#invokeCall(value);
+        break;
+      case 'message':
+        this.#invokeMessage(value);
+        break;
+      case 'play':
+        this.#runPlay();
+        break;
+      case 'pause':
+        this.#runPause();
+        break;
+      case 'shade':
+        this.#openShade();
+        break;
+      default:
+        break;
+    }
+  }
+
+  #runOpen(target) {
+    const app = this.#findApp(target) || this.#findApp(canonicalAppId(target));
+    if (!app) return false;
+    this.#logCommand('open', app.id);
+    this.launchApp(app.id);
+    return true;
+  }
+
+  #runPlay() {
+    this.#logCommand('play', 'music');
+    this.launchApp('music', 'play');
+  }
+
+  #runPause() {
+    this.#logCommand('pause', 'music');
+    this.launchApp('music', 'pause');
+  }
+
+  #openShade() {
+    this.open = false;
+    this.osk = false;
+    this.panel = '';
+    this.#autoOskOpen = false;
+    this.closeMenu();
+    this.closeKeyPopup();
+    this.#clearKeyPress(false);
+    this.#input?.blur();
+    this.dispatchEvent(new CustomEvent('orbit-open-shade', { bubbles: true, composed: true }));
+  }
+
+  #notice(text) {
+    const message = String(text ?? '').trim();
+    if (!message) return;
+    this.hidden = false;
+    this.open = true;
+    this.messages = [
+      ...this.messages,
+      {
+        id: (this.#messageId += 1),
+        role: 'assistant',
+        title: 'Orbit',
+        text: message,
+        streaming: false,
+        sources: [],
+      },
+    ];
+  }
+
+  async #invokeCall(target) {
+    const wanted = String(target ?? '').trim();
+    if (!wanted) {
+      this.launchApp('people');
+      return;
+    }
+    const entity = this.#findEntity(wanted);
+    if (!entity) {
+      const contact = (this.contacts ?? []).find(item =>
+        [item.id, item.name, ...(item.phones ?? []), ...(item.emails ?? [])]
+          .filter(Boolean)
+          .some(value => String(value).toLowerCase() === wanted.toLowerCase()),
+      );
+      if (contact) {
+        this.#notice(
+          `${contact.name || wanted} has no Orbit card yet. Open People to add one before calling.`,
+        );
+        return;
+      }
+      this.#notice(`I could not find a reachable contact matching “${wanted}”.`);
+      return;
+    }
+    const name = entity.name || 'contact';
+    if (!entity.endpoints?.length) {
+      this.#notice(`${name} has no Orbit card yet. Open People to add one before calling.`);
+      return;
+    }
+    this.#logCommand('call', entity.id);
+    try {
+      await callEntity(entity.id);
+      this.launchApp('people');
+    } catch (error) {
+      this.#notice(`Could not call ${name}: ${error?.message || error}`);
+    }
+  }
+
+  #invokeMessage(target) {
+    const name = String(target ?? '').trim();
+    this.#logCommand('message', name);
+    this.launchApp('people');
+  }
+
+  async #tryCommand(raw) {
+    const command = this.#normalizeCommand(raw);
+    if (!command) return false;
+    const lower = command.toLowerCase();
+    const consume = () => {
+      this.draft = '';
+    };
+
+    const direct = apps.find(
+      app => app.label.toLowerCase() === lower || app.id === canonicalAppId(lower) || app.id === lower,
+    );
+    if (direct) {
+      consume();
+      this.#runOpen(direct.id);
+      return true;
+    }
+
+    const openMatch = lower.match(/^(?:open|launch|start)(?:\s+(.+))?$/);
+    if (openMatch) {
+      const app = this.#findApp(openMatch[1] || '');
+      if (app) {
+        consume();
+        this.#runOpen(app.id);
+        return true;
+      }
+    }
+
+    if (/^(?:play|resume)(?:\s+(?:music|mix|songs?|tunes|something|playback))?$/.test(lower)) {
+      consume();
+      this.#runPlay();
+      return true;
+    }
+    if (/^(?:pause|stop)(?:\s+(?:music|playback|playing|the\s+music))?$/.test(lower)) {
+      consume();
+      this.#runPause();
+      return true;
+    }
+
+    const call = lower.match(/^(?:call|dial|phone)(?:\s+(.+))?$/);
+    if (call) {
+      consume();
+      await this.#invokeCall((call[1] || '').trim());
+      return true;
+    }
+
+    const text = lower.match(/^(?:text|sms|message)(?:\s+(.+))?$/);
+    if (text) {
+      consume();
+      this.#invokeMessage((text[1] || '').trim());
+      return true;
+    }
+
+    if (/^(?:notifications|shade|quick settings|toggle shade)$/.test(lower)) {
+      consume();
+      this.#logCommand('shade', null);
+      this.#openShade();
+      return true;
+    }
+
+    return false;
+  }
+
+  #streamTokens(text) {
+    return String(text ?? '').match(/\s+|\S+/g) ?? [];
+  }
+
+  /** Dragging the pill (or spine chrome) down slides it out of the way. */
+  #startDrag = event => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (event.target instanceof Element && event.target.closest('input, button')) return;
+    if (!this.open) return;
+    const startY = event.clientY;
+    let dy = 0;
+    this.dragging = true;
+    this.dragY = 0;
+    const move = e => {
+      dy = Math.max(0, e.clientY - startY);
+      this.dragY = dy;
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', move, true);
+      window.removeEventListener('pointerup', end, true);
+      window.removeEventListener('pointercancel', end, true);
+      this.dragging = false;
+      this.dragY = 0;
+      if (dy > 70) this.hide();
+    };
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('pointerup', end, true);
+    window.addEventListener('pointercancel', end, true);
+  };
+
+  /* ----------------------------------------------------------- input editing */
+
+  #saveSelection() {
+    const input = this.#input;
+    if (!input) return;
+    const length = this.draft.length;
+    const start = Math.max(0, Math.min(input.selectionStart ?? length, length));
+    const end = Math.max(start, Math.min(input.selectionEnd ?? start, length));
+    this.#savedSelection = { start, end };
+  }
+
+  #selection() {
+    const input = this.#input;
+    const value = this.draft;
+    if (input && document.activeElement === input) {
+      const start = Math.max(0, Math.min(input.selectionStart ?? value.length, value.length));
+      const end = Math.max(start, Math.min(input.selectionEnd ?? start, value.length));
+      this.#savedSelection = { start, end };
+      return { start, end };
+    }
+    const saved = this.#savedSelection;
+    if (saved) {
+      const start = Math.max(0, Math.min(saved.start, value.length));
+      const end = Math.max(start, Math.min(saved.end, value.length));
+      return { start, end };
+    }
+    return { start: value.length, end: value.length };
+  }
+
+  #normalize(text) {
+    return String(text).replace(/\r?\n+/g, ' ');
+  }
+
+  #replaceRange(start, end, text) {
+    const value = this.draft;
+    const from = Math.max(0, Math.min(start, value.length));
+    const to = Math.max(from, Math.min(end, value.length));
+    this.draft = value.slice(0, from) + text + value.slice(to);
+    const cursor = from + text.length;
+    this.#savedSelection = { start: cursor, end: cursor };
+    window.requestAnimationFrame(() => {
+      const field = this.#input;
+      if (!field) return;
+      try {
+        if (document.activeElement !== field) field.focus({ preventScroll: true });
+        field.setSelectionRange(cursor, cursor);
+      } catch {
+        // Selection is a nicety, not a requirement.
+      }
+    });
+  }
+
+  insertText(text) {
+    const clean = this.#normalize(text);
+    const range = this.#selection();
+    const input = this.#input;
+    if (input && document.activeElement !== input) {
+      input.focus({ preventScroll: true });
+    }
+    this.#replaceRange(range.start, range.end, clean);
+  }
+
+  pressChar(char) {
+    const upper = this.layer === 'abc' && this.shift && LETTER_CHAR.test(char);
+    this.insertText(upper ? char.toLocaleUpperCase() : char);
+    if (upper) {
+      this.shift = false;
+      }
+  }
+
+  pressBackspace() {
+    const input = this.#input;
+    const { start, end } = this.#selection();
+    if (input && document.activeElement !== input) {
+      input.focus({ preventScroll: true });
+    }
+    const value = this.draft;
+    if (start === 0 && end === 0) return;
+    const from = start === end ? start - 1 : start;
+    this.#replaceRange(from, end, '');
+  }
+
+  deleteForward() {
+    const input = this.#input;
+    const { start, end } = this.#selection();
+    if (input && document.activeElement !== input) {
+      input.focus({ preventScroll: true });
+    }
+    const value = this.draft;
+    if (start === end && start >= value.length) return;
+    this.#replaceRange(start, start === end ? Math.min(value.length, end + 1) : end, '');
+  }
+
+  moveCaret(direction) {
+    const input = this.#input;
+    if (!input) return;
+    const value = this.draft;
+    const { start, end } = this.#selection();
+    if (document.activeElement !== input) input.focus({ preventScroll: true });
+    let pos;
+    if (direction === 'home') pos = 0;
+    else if (direction === 'end') pos = value.length;
+    else if (start !== end) pos = direction < 0 ? start : end;
+    else pos = Math.max(0, Math.min(value.length, start + direction));
+    this.#savedSelection = { start: pos, end: pos };
+    try {
+      input.setSelectionRange(pos, pos);
+    } catch {
+      // Ignore caret placement failures.
+    }
+  }
+
+  cycleLayer() {
+    this.layer = this.layer === 'abc' ? 'num' : this.layer === 'num' ? 'sym' : 'abc';
+    this.shift = false;
+    this.panel = '';
+    this.closeKeyPopup();
+  }
+
+  setLayer(layer) {
+    this.layer = layer;
+    this.shift = false;
+  }
+
+  toggleShift() {
+    this.shift = !this.shift;
+  }
+
+  /* ----------------------------------------------------------- key presses */
+
+  keyLabel(char) {
+    const action = ACTION_CHARS[char];
+    if (action) return action.label;
+    if (this.layer === 'abc' && LETTER_CHAR.test(char)) return char.toUpperCase();
+    return char;
+  }
+
+  popupLabel(option) {
+    if (this.layer === 'abc' && /\p{L}/u.test(option)) return option.toLocaleUpperCase();
+    return option;
+  }
+
+  #beginKeyPress(event, spec) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.preventDefault();
+    const input = this.#input;
+    if (input && document.activeElement !== input) input.focus({ preventScroll: true });
+    this.#clearKeyPress(false);
+    if (this.popup) this.popup = null;
+    this.closeMenu();
+
+    const press = {
+      spec,
+      startX: event.clientX,
+      startY: event.clientY,
+      button: event.currentTarget,
+      holdTimer: null,
+      repeatTimer: null,
+      repeatInterval: null,
+      popupChar: null,
+      done: false,
+      canceled: false,
+    };
+    this.#press = press;
+
+    const alternates = spec.type === 'char' ? (KEY_ALTERNATES[spec.char] ?? []) : [];
+    if (spec.type === 'char' && alternates.length) {
+      press.holdTimer = window.setTimeout(() => {
+        if (this.#press !== press || press.canceled) return;
+        const options = [spec.char, ...alternates];
+        const rect = press.button.getBoundingClientRect();
+        const half = Math.min((options.length * 42 + 20) / 2, window.innerWidth / 2 - 8);
+        const x = Math.max(half + 8, Math.min(window.innerWidth - half - 8, rect.left + rect.width / 2));
+        this.popup = { char: spec.char, options, active: spec.char, x, y: Math.max(56, rect.top - 8) };
+        press.popupChar = spec.char;
+        navigator.vibrate?.(8);
+      }, 360);
+    } else if (spec.type === 'char') {
+      this.performKey(spec);
+      press.done = true;
+    } else if (spec.repeat) {
+      this.performKey(spec);
+      press.repeatTimer = window.setTimeout(() => {
+        press.repeatInterval = window.setInterval(() => this.performKey(spec), 55);
+      }, 420);
+    } else {
+      this.performKey(spec);
+      press.done = true;
+    }
+
+    press.onMove = e => {
+      if (this.#press !== press) return;
+      if (press.popupChar) {
+        const target = document.elementFromPoint(e.clientX, e.clientY);
+        const alt = target instanceof Element ? target.closest('.okb-alt') : null;
+        const value = alt?.dataset.char;
+        if (value && value !== this.popup?.active) {
+          this.popup = { ...this.popup, active: value };
+        }
+      } else if (Math.hypot(e.clientX - press.startX, e.clientY - press.startY) > 16) {
+        window.clearTimeout(press.holdTimer);
+        press.holdTimer = null;
+        if (spec.type === 'char') press.canceled = true;
+      }
+    };
+    press.onUp = e => this.#clearKeyPress(e.type === 'pointerup');
+
+    window.addEventListener('pointermove', press.onMove, true);
+    window.addEventListener('pointerup', press.onUp, true);
+    window.addEventListener('pointercancel', press.onUp, true);
+  }
+
+  #clearKeyPress(commit) {
+    const press = this.#press;
+    if (!press) return;
+    this.#press = null;
+    window.removeEventListener('pointermove', press.onMove, true);
+    window.removeEventListener('pointerup', press.onUp, true);
+    window.removeEventListener('pointercancel', press.onUp, true);
+    window.clearTimeout(press.holdTimer);
+    window.clearTimeout(press.repeatTimer);
+    window.clearInterval(press.repeatInterval);
+
+    const popup = press.popupChar && this.popup ? this.popup : null;
+    if (popup) this.popup = null;
+    if (commit && !press.canceled) {
+      if (popup) {
+        this.performKey({ type: 'char', char: popup.active });
+      } else if (press.spec.type === 'char' && !press.done) {
+        this.performKey(press.spec);
+      }
+    }
+  }
+
+  performKey(spec) {
+    if (spec.type === 'char') {
+      this.pressChar(spec.char);
+      return;
+    }
+    switch (spec.action) {
+      case 'backspace':
+        this.pressBackspace();
+        break;
+      case 'delete':
+        this.deleteForward();
+        break;
+      case 'left':
+        this.moveCaret(-1);
+        break;
+      case 'right':
+        this.moveCaret(1);
+        break;
+      case 'up':
+        this.moveCaret('home');
+        break;
+      case 'down':
+        this.moveCaret('end');
+        break;
+      case 'tab':
+        this.insertText('  ');
+        break;
+      case 'enter':
+        this.submit();
+        break;
+      case 'escape':
+        this.#dismiss();
+        break;
+      case 'shift':
+        this.toggleShift();
+        break;
+      case 'layer':
+        this.cycleLayer();
+        break;
+      default:
+        break;
+    }
+  }
+
+  openKeyPopupFromElement(button, char) {
+    const alternates = KEY_ALTERNATES[char] ?? [];
+    if (!alternates.length) return;
+    this.closeMenu();
+    const rect = button.getBoundingClientRect();
+    const options = [char, ...alternates];
+    const half = Math.min((options.length * 42 + 20) / 2, window.innerWidth / 2 - 8);
+    const x = Math.max(half + 8, Math.min(window.innerWidth - half - 8, rect.left + rect.width / 2));
+    this.popup = { char, options, active: char, x, y: Math.max(56, rect.top - 8) };
+  }
+
+  closeKeyPopup() {
+    if (!this.popup) return;
+    this.popup = null;
+  }
+
+  /* -------------------------------------------------------------- suggestions */
+
+  get suggestions() {
+    const raw = this.#normalizeCommand(this.draft);
+    if (!raw) return [];
+    const query = raw.toLowerCase();
+    if (
+      query.includes('?') &&
+      !/^(?:open|launch|start|call|dial|phone|text|sms|message)\b/.test(query)
+    ) {
+      return [];
+    }
+
+    const out = [];
+    const seen = new Set();
+    const add = item => {
+      if (!item?.id || seen.has(item.id)) return;
+      seen.add(item.id);
+      out.push(item);
+    };
+
+    const call = query.match(/^(?:call|dial|phone)(?:\s+(.*))?$/);
+    if (call) {
+      const term = (call[1] || '').trim();
+      const candidates = this.#callCandidates(term);
+      for (const candidate of candidates) add(this.#callSuggestion(candidate));
+      if (!term && !candidates.length) {
+        add({
+          id: 'people:call',
+          label: 'Call someone',
+          detail: 'Open People',
+          icon: 'phone',
+          color: '#58c4a3',
+          action: () => this.launchApp('people'),
+        });
+      }
+    }
+
+    const text = query.match(/^(?:text|sms|message)(?:\s+(.*))?$/);
+    if (text) {
+      const term = (text[1] || '').trim();
+      add({
+        id: `people:text:${term}`,
+        label: term ? `Message ${term}` : 'New message',
+        detail: 'Open People',
+        icon: 'message-circle',
+        color: '#6aa9e8',
+        action: () => this.#invokeMessage(term),
+      });
+    }
+
+    if (/^(?:play|resume)(?:\s|$)/.test(query)) {
+      add({
+        id: 'music:play',
+        label: 'Play music',
+        detail: 'Open Music and start playing',
+        icon: 'player-play',
+        color: '#d47bd1',
+        action: () => this.#runPlay(),
+      });
+    }
+    if (/^(?:pause|stop)(?:\s|$)/.test(query)) {
+      add({
+        id: 'music:pause',
+        label: 'Pause music',
+        detail: 'Open Music',
+        icon: 'player-pause',
+        color: '#d47bd1',
+        action: () => this.#runPause(),
+      });
+    }
+
+    const openCommand = query.match(/^(?:open|launch|start)(?:\s+(.*))?$/);
+    const term = openCommand ? (openCommand[1] || '').trim() : query;
+    if (openCommand || !/^(?:play|resume|pause|stop)\b/.test(query)) {
+      const matches = apps
+        .filter(
+          app =>
+            !term ||
+            app.label.toLowerCase().includes(term) ||
+            app.id.includes(term) ||
+            app.subtitle.toLowerCase().includes(term),
+        )
+        .slice(0, openCommand ? 5 : 3);
+      for (const app of matches) {
+        add({
+          id: `app:${app.id}`,
+          label: `Open ${app.label}`,
+          detail: app.subtitle,
+          icon: app.icon,
+          color: app.color,
+          action: () => this.#runOpen(app.id),
+        });
+      }
+    }
+
+    if (!call && !text) {
+      for (const item of this.commandHistory) {
+        const label = this.#historyLabel(item);
+        if (!label) continue;
+        const hay = `${label} ${item.action} ${String(item.value ?? '')}`.toLowerCase();
+        if (!hay.includes(query)) continue;
+        add(this.#historySuggestion(item));
+        if (out.length >= 8) break;
+      }
+    }
+
+    return out.slice(0, 8);
+  }
+
+  /* ---------------------------------------------------------------- actions */
+
+  launchApp(id, action = '') {
+    this.hidden = false;
+    this.open = false;
+    this.osk = false;
+    this.panel = '';
+    this.draft = '';
+    this.closeMenu();
+    this.closeKeyPopup();
+    this.#clearKeyPress(false);
+    this.dispatchEvent(new CustomEvent('orbit-launch', { detail: { id, action }, bubbles: true, composed: true }));
+  }
+
+  async submit() {
+    const question = this.draft.trim();
+    if (!question || this.busy) return;
+
+    if (await this.#tryCommand(question)) return;
+
+    this.draft = '';
+    this.osk = false;
+    this.open = true;
+    this.hidden = false;
+    this.panel = '';
+    this.closeMenu();
+    this.closeKeyPopup();
+    this.#logCommand('ask', question);
+    this.messages = [...this.messages, { id: (this.#messageId += 1), role: 'user', text: question }];
+    this.busy = true;
+    this.busyLabel = 'Asking OpenCode…';
+    window.requestAnimationFrame(() => this.#focusInput());
+
+    const assistantId = (this.#messageId += 1);
+    this.messages = [
+      ...this.messages,
+      {
+        id: assistantId,
+        role: 'assistant',
+        title: 'OpenCode',
+        text: '',
+        streaming: true,
+        sources: [{ label: 'OpenCode', detail: 'opencode serve' }],
+      },
+    ];
+
+    this.#streamAbort?.abort();
+    const controller = new AbortController();
+    this.#streamAbort = controller;
+    const runId = (this.#runId += 1);
+    let sessionID = readAssistantSession();
+
+    let streamedText = '';
+    let fallbackSource = false;
+    let fallbackReason = '';
+    try {
+      const result = await streamAssistantReply({
+        question,
+        sessionID,
+        signal: controller.signal,
+        onEvent: (type, data) => {
+          if (runId !== this.#runId) return;
+          if (type === 'session' && data?.sessionID) {
+            sessionID = data.sessionID;
+            saveAssistantSession(sessionID);
+          } else if (type === 'status') {
+            const state = data?.state;
+            if (state === 'thinking') this.busyLabel = 'OpenCode is thinking…';
+            else if (state === 'streaming') this.busyLabel = 'Streaming reply…';
+            else if (state === 'waiting') this.busyLabel = 'Waiting for approval…';
+            this.requestUpdate();
+          } else if (type === 'delta' && data?.text) {
+            streamedText += data.text;
+            this.#patchMessage(assistantId, { text: streamedText, streaming: true });
+          } else if (type === 'fallback') {
+            fallbackSource = true;
+            fallbackReason = String(data?.reason || fallbackReason || '');
+            this.#patchMessage(assistantId, {
+              title: 'Local fallback',
+              sources: [{ label: 'Assistant', detail: 'local fallback' }],
+            });
+          }
+        },
+      });
+      if (runId !== this.#runId) return;
+      const isFallback = Boolean(result.fallback || fallbackSource);
+      const text = (result.text || streamedText || 'No text returned.').trim();
+      if (result.sessionID) {
+        sessionID = result.sessionID;
+        saveAssistantSession(sessionID);
+      }
+      const fallbackAnswer =
+        isFallback && result.answer && typeof result.answer === 'object' ? result.answer : null;
+      const reason = String(
+        result.fallbackReason || fallbackAnswer?.fallbackReason || fallbackReason || '',
+      ).trim();
+      this.#patchMessage(assistantId, {
+        title: isFallback ? fallbackAnswer?.title || 'Local fallback' : 'OpenCode',
+        text: fallbackAnswer?.body || text,
+        bullets: Array.isArray(fallbackAnswer?.bullets) ? fallbackAnswer.bullets : [],
+        notice: isFallback
+          ? reason
+            ? `OpenCode unavailable — ${reason}`
+            : 'Showing local fallback answer.'
+          : '',
+        streaming: false,
+        sources: isFallback
+          ? fallbackAnswer?.sources || [{ label: 'Assistant', detail: 'local fallback' }]
+          : [{ label: 'OpenCode', detail: 'opencode serve' }],
+      });
+    } catch (error) {
+      if (controller.signal.aborted || error?.name === 'AbortError' || runId !== this.#runId) {
+        return;
+      }
+      let answer = null;
+      try {
+        answer = await apiPost('/api/assistant', { question, sessionID });
+      } catch (fallbackError) {
+        const local = buildAnswer(question);
+        answer = {
+          ...local,
+          title: local.title || 'Local fallback',
+          body: local.body || String(fallbackError?.message || error?.message || error),
+        };
+      }
+      if (runId !== this.#runId) return;
+      const reason = String(
+        answer?.fallbackReason || error?.message || error || 'Unknown error',
+      ).trim();
+      this.#patchMessage(assistantId, {
+        title: answer?.title || 'Local fallback',
+        text: answer?.body || String(error?.message || error || 'Unknown error'),
+        bullets: answer?.bullets || [],
+        notice: `OpenCode unavailable — ${reason}`,
+        sources: answer?.sources || [{ label: 'Assistant', detail: 'local fallback' }],
+        streaming: false,
+      });
+    } finally {
+      if (runId === this.#runId) {
+        this.busy = false;
+        this.busyLabel = '';
+        if (this.#streamAbort === controller) this.#streamAbort = null;
+      }
+    }
+  }
+
+  /* --------------------------------------------------------------- panels */
+
+  togglePanel(name) {
+    if (this.panel === name) {
+      this.panel = '';
+    } else {
+      this.showPanel(name);
+      return;
+    }
+  }
+
+  showPanel(name) {
+    this.panel = name;
+    this.closeMenu();
+    this.closeKeyPopup();
+    this.#clearKeyPress(false);
+    if (name === 'emoji') {
+      this.emojiCategory = this.emojiRecent.length ? 'recent' : 'smileys';
+    }
+  }
+
+  emojiGroups() {
+    const groups = EMOJI_GROUPS.map(group => ({ ...group }));
+    if (this.emojiRecent.length) {
+      groups.unshift({ id: 'recent', label: 'Recent', emojis: [...this.emojiRecent] });
+    }
+    return groups;
+  }
+
+  pickEmoji(emoji) {
+    this.insertText(emoji);
+    this.emojiRecent = [emoji, ...this.emojiRecent.filter(item => item !== emoji)].slice(0, 30);
+    try {
+      localStorage.setItem(EMOJI_RECENT_KEY, JSON.stringify(this.emojiRecent));
+    } catch {
+      // Storage unavailable: keep the in-memory recent list.
+    }
+  }
+
+  persistClipboard() {
+    try {
+      localStorage.setItem(CLIPBOARD_KEY, JSON.stringify(this.clipboardHistory.slice(0, 30)));
+    } catch {
+      // Storage unavailable: keep the in-memory history.
+    }
+  }
+
+  rememberClipboard(text) {
+    const clean = this.#normalize(text);
+    if (!clean.trim()) return;
+    const existing = this.clipboardHistory.filter(item => item.text !== clean);
+    this.clipboardHistory = [
+      { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text: clean, at: Date.now() },
+      ...existing,
+    ].slice(0, 30);
+    this.persistClipboard();
+  }
+
+  captureDocumentSelection() {
+    const input = this.#input;
+    let text = '';
+    if (input && document.activeElement === input) {
+      const start = input.selectionStart ?? 0;
+      const end = input.selectionEnd ?? start;
+      text = this.draft.slice(start, end);
+    } else {
+      text = window.getSelection?.()?.toString() ?? '';
+    }
+    if (text.trim()) this.rememberClipboard(text);
+  }
+
+  async writeClipboard(text) {
+    const clean = this.#normalize(text);
+    if (!clean.trim()) return;
+    this.rememberClipboard(clean);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(clean);
+      } else {
+        this.#legacyCopy(clean);
+      }
+      this.clipboardStatus = 'Copied';
+    } catch {
+      this.#legacyCopy(clean);
+      this.clipboardStatus = 'Copied locally';
+    }
+  }
+
+  #legacyCopy(text) {
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.append(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    } catch {
+      // The internal history still holds the text.
+    }
+  }
+
+  async readClipboard() {
+    try {
+      if (navigator.clipboard?.readText) {
+        const text = await navigator.clipboard.readText();
+        if (text.trim()) {
+          this.rememberClipboard(text);
+          return this.#normalize(text);
+        }
+      }
+    } catch {
+      // Permission denied or insecure context: fall back to local history.
+    }
+    return this.clipboardHistory[0]?.text ?? '';
+  }
+
+  async pasteIntoInput(start, end) {
+    const range = start === undefined ? this.#selection() : { start, end };
+    const text = await this.readClipboard();
+    if (!text) return;
+    this.#replaceRange(range.start, range.end, text);
+    this.#focusInput();
+  }
+
+  async pasteFromSystem() {
+    const text = await this.readClipboard();
+    if (text) this.insertText(text);
+    this.panel = '';
+  }
+
+  useClipboardItem(text) {
+    this.insertText(text);
+    this.panel = '';
+  }
+
+  removeClipboard(id) {
+    this.clipboardHistory = this.clipboardHistory.filter(item => item.id !== id);
+    this.persistClipboard();
+  }
+
+  clearClipboard() {
+    this.clipboardHistory = [];
+    this.persistClipboard();
+  }
+
+  clipboardTime(at) {
+    const diff = Date.now() - at;
+    if (diff < 60_000) return 'just now';
+    if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
+    return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  /* ------------------------------------------------------ selection + menu */
+
+  #selectWordAtCaret() {
+    const input = this.#input;
+    if (!input) return '';
+    const value = this.draft;
+    let start = input.selectionStart ?? value.length;
+    let end = input.selectionEnd ?? start;
+    if (start === end) {
+      while (start > 0 && WORD_CHAR.test(value[start - 1])) start -= 1;
+      while (end < value.length && WORD_CHAR.test(value[end])) end += 1;
+      if (start !== end) {
+        this.#savedSelection = { start, end };
+        try {
+          input.setSelectionRange(start, end);
+        } catch {
+          // Selection is best-effort.
+        }
+      }
+    }
+    return value.slice(start, end);
+  }
+
+  #selectWordFromPoint(x, y) {
+    let node = null;
+    let offset = 0;
+    if (document.caretPositionFromPoint) {
+      const pos = document.caretPositionFromPoint(x, y);
+      node = pos?.offsetNode ?? null;
+      offset = pos?.offset ?? 0;
+    } else if (document.caretRangeFromPoint) {
+      const range = document.caretRangeFromPoint(x, y);
+      node = range?.startContainer ?? null;
+      offset = range?.startOffset ?? 0;
+    }
+    if (!node || node.nodeType !== Node.TEXT_NODE) return '';
+    const text = node.textContent ?? '';
+    let start = offset;
+    let end = offset;
+    while (start > 0 && WORD_CHAR.test(text[start - 1])) start -= 1;
+    while (end < text.length && WORD_CHAR.test(text[end])) end += 1;
+    if (start === end) return '';
+    try {
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, end);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    } catch {
+      return '';
+    }
+    return text.slice(start, end);
+  }
+
+  #startTextPress(event, kind, text, element) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (kind === 'message' && event.target instanceof Element && event.target.closest('button')) return;
+    this.#cancelTextPress();
+    const press = { x: event.clientX, y: event.clientY, timer: null, kind, text, element };
+    const onMove = e => {
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) cleanup();
+    };
+    const cleanup = () => {
+      window.clearTimeout(press.timer);
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', cleanup, true);
+      window.removeEventListener('pointercancel', cleanup, true);
+      if (this.#textPress === press) this.#textPress = null;
+    };
+    press.cleanup = cleanup;
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', cleanup, true);
+    window.addEventListener('pointercancel', cleanup, true);
+    press.timer = window.setTimeout(() => {
+      cleanup();
+      if (press.kind === 'input') this.openInputContextMenu(press.x, press.y, true);
+      else this.openMessageContextMenu(press.x, press.y, press.text, press.element, true);
+    }, 460);
+    this.#textPress = press;
+  }
+
+  #cancelTextPress() {
+    this.#textPress?.cleanup?.();
+    this.#textPress = null;
+  }
+
+  openInputContextMenu(x, y, fromLongPress = false) {
+    const input = this.#input;
+    if (!input) return;
+    const fallback = this.#selection();
+    if (document.activeElement !== input) {
+      input.focus({ preventScroll: true });
+      try {
+        input.setSelectionRange(fallback.start, fallback.end);
+      } catch {
+        // Ignore.
+      }
+    }
+    if (fromLongPress) this.#selectWordAtCaret();
+    const start = input.selectionStart ?? 0;
+    const end = input.selectionEnd ?? start;
+    const hasSelection = end > start;
+    const items = [];
+    if (hasSelection) {
+      items.push({ label: 'Cut', icon: 'circle-minus', action: () => this.cutInputSelection() });
+      items.push({ label: 'Copy', icon: 'copy', action: () => this.copyInputSelection() });
+    }
+    items.push({ label: 'Paste', icon: 'file-text', action: () => this.pasteIntoInput() });
+    items.push({ label: 'Select all', icon: 'layout-grid', action: () => this.selectAllInput() });
+    if (this.draft) items.push({ label: 'Clear', icon: 'trash', danger: true, action: () => this.clearDraft() });
+    this.openMenu(x, y, items);
+    if (fromLongPress) navigator.vibrate?.(8);
+  }
+
+  openMessageContextMenu(x, y, text, element, fromLongPress = false) {
+    this.#menuText = text;
+    this.#menuElement = element;
+    if (fromLongPress) this.#selectWordFromPoint(x, y);
+    const items = [
+      {
+        label: 'Copy',
+        icon: 'copy',
+        action: () => {
+          const selected = window.getSelection?.()?.toString() ?? '';
+          this.writeClipboard(selected || text);
+        },
+      },
+      {
+        label: 'Select all',
+        icon: 'layout-grid',
+        action: () => {
+          if (!element) return;
+          try {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const selection = window.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+          } catch {
+            // Ignore selection failures.
+          }
+        },
+      },
+    ];
+    this.openMenu(x, y, items);
+    if (fromLongPress) navigator.vibrate?.(8);
+  }
+
+  openMenu(x, y, items) {
+    const width = 208;
+    const height = items.length * 40 + 12;
+    const left = Math.max(8, Math.min(window.innerWidth - width - 8, x - width / 2));
+    const top = y - height - 12 > 8 ? y - height - 12 : Math.min(window.innerHeight - height - 8, y + 16);
+    this.menu = { x: left, y: top, items };
+    this.closeKeyPopup();
+  }
+
+  closeMenu() {
+    if (!this.menu) return;
+    this.menu = null;
+  }
+
+  copyInputSelection() {
+    const input = this.#input;
+    if (!input) return;
+    const start = input.selectionStart ?? 0;
+    const end = input.selectionEnd ?? start;
+    const text = this.draft.slice(start, end);
+    if (text) this.writeClipboard(text);
+    this.#restoreInputSelection(start, end);
+  }
+
+  cutInputSelection() {
+    const input = this.#input;
+    if (!input) return;
+    const start = input.selectionStart ?? 0;
+    const end = input.selectionEnd ?? start;
+    const text = this.draft.slice(start, end);
+    if (text) this.writeClipboard(text);
+    this.#replaceRange(start, end, '');
+    window.requestAnimationFrame(() => this.#focusInput());
+  }
+
+  selectAllInput() {
+    const input = this.#input;
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    this.#savedSelection = { start: 0, end: this.draft.length };
+    try {
+      input.setSelectionRange(0, this.draft.length);
+    } catch {
+      // Ignore.
+    }
+  }
+
+  clearDraft() {
+    this.draft = '';
+    this.#savedSelection = { start: 0, end: 0 };
+    window.requestAnimationFrame(() => this.#focusInput());
+  }
+
+  #restoreInputSelection(start, end) {
+    const input = this.#input;
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    this.#savedSelection = { start, end };
+    try {
+      input.setSelectionRange(start, end);
+    } catch {
+      // Ignore.
+    }
+  }
+
+  /* --------------------------------------------------------------- fragments */
+
+  #onPointerDown = event => {
+    event.stopPropagation();
+    const target = event.target instanceof Element ? event.target : null;
+    if (this.popup && !target?.closest('.okb-popup')) this.popup = null;
+    if (this.menu && !target?.closest('.om-menu')) this.menu = null;
+    // Keep focus (and the caret) in the input while pressing any control.
+    if (target?.closest('button')) event.preventDefault();
+  };
+
+  renderKey(char) {
+    const actionSpec = ACTION_CHARS[char];
+    const spec = actionSpec ?? { type: 'char', char };
+    const label = this.keyLabel(char);
+    return html`
+      <button
+        type="button"
+        class=${classMap({ 'okb-key': true, 'okb-glyph': Boolean(actionSpec) })}
+        data-key=${char}
+        data-key-action=${actionSpec?.action ?? ''}
+        aria-label=${actionSpec?.label ?? label}
+        @pointerdown=${event => this.#beginKeyPress(event, spec)}
+        @contextmenu=${event => {
+          event.preventDefault();
+          if (!actionSpec) this.openKeyPopupFromElement(event.currentTarget, char);
+        }}
+      >${label}</button>
+    `;
+  }
+
+  renderLayerKey() {
+    const next = this.layer === 'abc' ? '123' : this.layer === 'num' ? '#+=' : 'ABC';
+    return html`
+      <button
+        type="button"
+        class="okb-key okb-mod okb-wide-sm"
+        data-action="layer"
+        @pointerdown=${event => this.#beginKeyPress(event, { type: 'action', action: 'layer' })}
+      >${next}</button>
+    `;
+  }
+
+  renderShiftKey(wide = true) {
+    return html`
+      <button
+        type="button"
+        class=${classMap({
+          'okb-key': true,
+          'okb-mod': true,
+          'okb-glyph': true,
+          'okb-wide-lg': wide,
+          on: this.shift,
+        })}
+        data-action="shift"
+        aria-label="Shift"
+        aria-pressed=${this.shift ? 'true' : 'false'}
+        @pointerdown=${event => this.#beginKeyPress(event, { type: 'action', action: 'shift' })}
+      >⇧</button>
+    `;
+  }
+
+  renderBackspace(extraClass = 'okb-wide-lg') {
+    return html`
+      <button
+        type="button"
+        class=${`okb-key okb-mod okb-glyph ${extraClass}`.trim()}
+        data-action="backspace"
+        aria-label="Backspace"
+        @pointerdown=${event => this.#beginKeyPress(event, { type: 'action', action: 'backspace', repeat: true })}
+      >⌫</button>
+    `;
+  }
+
+  renderEnter() {
+    return html`
+      <button
+        type="button"
+        class="okb-key okb-enter okb-wide-sm"
+        data-action="enter"
+        aria-label="Send"
+        @pointerdown=${event => this.#beginKeyPress(event, { type: 'action', action: 'enter' })}
+      >${icon('arrow-up', 15)}</button>
+    `;
+  }
+
+  renderBank(side) {
+    const rows = SPLIT_LAYOUTS[this.layer][side];
+    return html`
+      <div class=${`okb-bank okb-${side}`} role="group" aria-label=${`On-screen keyboard ${side}`}>
+        ${rows.map(row => html`<div class="okb-row">${row.map(char => this.renderKey(char))}</div>`)}
+        <div class="okb-row okb-row-bottom">
+          ${side === 'left'
+            ? html`
+                ${this.renderLayerKey()}
+                ${this.layer === 'abc' ? this.renderShiftKey() : nothing}
+                ${this.layer === 'sym'
+                  ? html`
+                      <button
+                        type="button"
+                        class="okb-key okb-mod okb-action"
+                        data-action="escape"
+                        @pointerdown=${event => this.#beginKeyPress(event, { type: 'action', action: 'escape' })}
+                      >Esc</button>
+                    `
+                  : nothing}
+                ${this.renderKey(',')}
+              `
+            : html`
+                ${this.renderKey('.')}
+                ${this.renderBackspace()}
+                ${this.renderEnter()}
+              `}
+        </div>
+      </div>
+    `;
+  }
+
+  renderCompact() {
+    const rows = COMPACT_LAYOUTS[this.layer];
+    return html`
+      <div class="okb-compact" role="group" aria-label="On-screen keyboard">
+        ${rows.map(
+          (row, index) => html`
+            <div class="okb-row">
+              ${index === 2 && this.layer === 'abc' ? this.renderShiftKey(false) : nothing}
+              ${row.map(char => this.renderKey(char))}
+              ${index === rows.length - 1 ? this.renderBackspace('okb-back') : nothing}
+            </div>
+          `,
+        )}
+        <div class="okb-row okb-row-bottom">
+          ${this.renderLayerKey()}
+          <button
+            type="button"
+            class=${classMap({
+              'okb-key': true,
+              'okb-mod': true,
+              'okb-panel-toggle': true,
+              on: this.panel === 'emoji',
+            })}
+            data-panel="emoji"
+            aria-label="Emoji"
+            @click=${() => this.togglePanel('emoji')}
+          >${icon('smile', 14)}</button>
+          <button
+            type="button"
+            class=${classMap({
+              'okb-key': true,
+              'okb-mod': true,
+              'okb-panel-toggle': true,
+              on: this.panel === 'clipboard',
+            })}
+            data-panel="clipboard"
+            aria-label="Clipboard"
+            @click=${() => this.togglePanel('clipboard')}
+          >${icon('copy', 14)}</button>
+          <button
+            type="button"
+            class="okb-key okb-space"
+            data-action="space"
+            @pointerdown=${event => this.#beginKeyPress(event, { type: 'char', char: ' ' })}
+          >space</button>
+          ${this.renderEnter()}
+        </div>
+      </div>
+    `;
+  }
+
+  renderPanel() {
+    if (!this.panel) return nothing;
+    return html`
+      <div class="okb-panel" role="group" aria-label=${this.panel === 'emoji' ? 'Emoji picker' : 'Clipboard history'}>
+        <div class="okb-panel-head">
+          <div class="okb-panel-tabs">
+            <button
+              type="button"
+              class=${classMap({ on: this.panel === 'emoji' })}
+              data-panel="emoji"
+              @click=${() => this.showPanel('emoji')}
+            >Emoji</button>
+            <button
+              type="button"
+              class=${classMap({ on: this.panel === 'clipboard' })}
+              data-panel="clipboard"
+              @click=${() => this.showPanel('clipboard')}
+            >Clipboard</button>
+          </div>
+          <button type="button" class="okb-panel-abc" data-action="panel-close" @click=${() => this.showPanel('')}>
+            ${icon('keyboard', 14)} <span>ABC</span>
+          </button>
+        </div>
+        <div class="okb-panel-body">
+          ${this.panel === 'emoji' ? this.renderEmojiPanel() : this.renderClipboardPanel()}
+        </div>
+      </div>
+    `;
+  }
+
+  renderEmojiPanel() {
+    const groups = this.emojiGroups();
+    const current = groups.find(group => group.id === this.emojiCategory) ?? groups[0];
+    return html`
+      <div class="okb-emoji">
+        <div class="okb-emoji-cats" role="tablist">
+          ${repeat(
+            groups,
+            group => group.id,
+            group => html`
+              <button
+                type="button"
+                role="tab"
+                data-emoji-cat=${group.id}
+                aria-selected=${current.id === group.id ? 'true' : 'false'}
+                class=${classMap({ selected: current.id === group.id })}
+                @click=${() => {
+                  this.emojiCategory = group.id;
+                }}
+              >${group.label}</button>
+            `,
+          )}
+        </div>
+        ${current.emojis.length
+          ? html`
+              <div class="okb-emoji-grid" role="group">
+                ${repeat(
+                  current.emojis,
+                  emoji => emoji,
+                  emoji => html`
+                    <button
+                      type="button"
+                      class="okb-emoji"
+                      data-emoji=${emoji}
+                      @click=${() => this.pickEmoji(emoji)}
+                    >${emoji}</button>
+                  `,
+                )}
+              </div>
+            `
+          : html`<p class="okb-panel-empty">Emoji you pick show up here for quick reuse.</p>`}
+      </div>
+    `;
+  }
+
+  renderClipboardPanel() {
+    const items = this.clipboardHistory;
+    return html`
+      <div class="okb-clip">
+        <div class="okb-clip-actions">
+          <button type="button" class="okb-clip-paste" data-action="clipboard-paste" @click=${() => this.pasteFromSystem()}>
+            ${icon('download', 13)} Paste from system
+          </button>
+          ${items.length
+            ? html`<button
+                type="button"
+                class="okb-clip-clear"
+                data-action="clipboard-clear"
+                @click=${() => this.clearClipboard()}
+              >Clear</button>`
+            : nothing}
+        </div>
+        ${items.length
+          ? html`
+              <div class="okb-clip-list">
+                ${repeat(
+                  items,
+                  item => item.id,
+                  item => html`
+                    <div class="okb-clip-item">
+                      <button
+                        type="button"
+                        class="okb-clip-main"
+                        data-clipboard=${item.id}
+                        @click=${() => this.useClipboardItem(item.text)}
+                      >
+                        <span class="okb-clip-text">${item.text}</span>
+                        <small>${this.clipboardTime(item.at)} · ${item.text.length} chars</small>
+                      </button>
+                      <button
+                        type="button"
+                        class="okb-clip-icon"
+                        data-action="clipboard-copy"
+                        data-clip-id=${item.id}
+                        aria-label="Copy again"
+                        @click=${() => this.writeClipboard(item.text)}
+                      >${icon('copy', 13)}</button>
+                      <button
+                        type="button"
+                        class="okb-clip-icon"
+                        data-action="clipboard-remove"
+                        data-clip-id=${item.id}
+                        aria-label="Remove clip"
+                        @click=${() => this.removeClipboard(item.id)}
+                      >${icon('x', 13)}</button>
+                    </div>
+                  `,
+                )}
+              </div>
+            `
+          : html`<p class="okb-panel-empty">
+              Copy text anywhere and it lands here. Clip a message, a code snippet or a number and paste it back with one tap.
+            </p>`}
+      </div>
+    `;
+  }
+
+  messageView(message) {
+    const text = String(message.text ?? '');
+    if (message.role === 'user') {
+      return html`
+        <div
+          class="om-msg user"
+          data-role="user"
+          @pointerdown=${event => this.#startTextPress(event, 'message', text, event.currentTarget)}
+          @contextmenu=${event => {
+            event.preventDefault();
+            this.openMessageContextMenu(event.clientX, event.clientY, text, event.currentTarget);
+          }}
+        >${text}</div>
+      `;
+    }
+    if (message.role !== 'assistant') return nothing;
+    const tokens = this.#streamTokens(text);
+    const bullets = Array.isArray(message.bullets) ? message.bullets.filter(Boolean) : [];
+    const notice = String(message.notice || '').trim();
+    if (!tokens.length && !bullets.length && !notice) return nothing;
+    return html`
+      <div
+        class=${classMap({
+          'om-msg': true,
+          assistant: true,
+          streaming: Boolean(message.streaming),
+        })}
+        data-role="assistant"
+      >
+        ${notice
+          ? html`
+              <div class="om-msg-notice" role="status">
+                ${icon('alert-triangle', 11)}<span>${notice}</span>
+              </div>
+            `
+          : nothing}
+        ${tokens.length
+          ? html`
+              <div class="om-msg-text">
+                ${repeat(
+                  tokens,
+                  (_token, index) => index,
+                  token => html`<span class="om-token">${token}</span>`,
+                )}${message.streaming ? html`<span class="om-caret" aria-hidden="true"></span>` : nothing}
+              </div>
+            `
+          : nothing}
+        ${bullets.length
+          ? html`
+              <ul class="om-msg-bullets">
+                ${repeat(
+                  bullets,
+                  (_item, index) => index,
+                  item => html`<li>${item}</li>`,
+                )}
+              </ul>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
+  renderPromptSuggestions() {
+    const history = [];
+    const seen = new Set();
+    for (const item of this.commandHistory) {
+      const suggestion = this.#historySuggestion(item);
+      if (!suggestion) continue;
+      const key = suggestion.label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      history.push(suggestion);
+      if (history.length >= 4) break;
+    }
+    return html`
+      <div class="omnibar-suggest quick" aria-label="Recent and quick prompts">
+        ${repeat(
+          history,
+          item => item.id,
+          item => html`
+            <button
+              type="button"
+              class="om-match om-prompt"
+              data-history=${item.id}
+              @click=${() => item.action()}
+            >
+              <span class="om-match-icon" style=${`--app-color:${item.color}`}>${icon(item.icon, 14)}</span>
+              <span><b>${item.label}</b><small>${item.detail}</small></span>
+            </button>
+          `,
+        )}
+        ${repeat(
+          QUICK_PROMPTS.filter(prompt => !seen.has(prompt.toLowerCase())),
+          prompt => prompt,
+          prompt => html`
+            <button
+              type="button"
+              class="om-match om-prompt"
+              data-prompt=${prompt}
+              @click=${() => {
+                this.draft = prompt;
+                this.submit();
+              }}
+            >
+              <span class="om-match-icon" style="--app-color:var(--accent, #73b9a2)">${icon('sparkles', 14)}</span>
+              <span><b>${prompt}</b></span>
+            </button>
+          `,
+        )}
+      </div>
+    `;
+  }
+
+  renderActiveSuggestions() {
+    const items = this.suggestions;
+    if (!items.length) return nothing;
+    return html`
+      <div class="omnibar-suggest active" aria-label="Suggestions">
+        ${repeat(
+          items,
+          item => item.id,
+          item => html`
+            <button type="button" class="om-match" data-suggest=${item.id} @click=${() => item.action()}>
+              <span class="om-match-icon" style=${`--app-color:${item.color}`}>${icon(item.icon, 15)}</span>
+              <span><b>${item.label}</b><small>${item.detail}</small></span>
+            </button>
+          `,
+        )}
+      </div>
+    `;
+  }
+
+  renderSuggestions() {
+    if (!this.draft.trim()) return this.renderPromptSuggestions();
+    return this.renderActiveSuggestions();
+  }
+
+  renderStageSuggestions() {
+    if (!this.open || !this.osk || this.panel || this.messages.length || this.busy) return nothing;
+    if (this.draft.trim() && !this.suggestions.length) return nothing;
+    const suggestions = this.draft.trim() ? this.renderActiveSuggestions() : this.renderPromptSuggestions();
+    return html`<div class="omnibar-stage-suggest">${suggestions}</div>`;
+  }
+
+  renderThread() {
+    if (!this.open) return nothing;
+    // While typing with the deck up, the spine already shows prompts and
+    // suggestions. Keep the stage clear until there is an actual conversation.
+    if (this.osk && !this.messages.length && !this.busy) return nothing;
+    const showExamples = this.messages.length === 0 && !this.draft.trim();
+    const recent = showExamples
+      ? this.commandHistory
+          .map(item => this.#historySuggestion(item))
+          .filter(Boolean)
+          .slice(0, 4)
+      : [];
+    const hasStreamingText = this.messages.some(
+      message =>
+        message.role === 'assistant' && message.streaming && String(message.text || '').trim(),
+    );
+    return html`
+      <div class="omnibar-thread">
+        <div class="om-thread-head">
+          <span class="om-kicker">${icon('sparkles', 11)} ORBIT</span>
+          <div class="om-thread-tools">
+            ${this.messages.length
+              ? html`
+                  <button
+                    type="button"
+                    class="om-thread-tool"
+                    data-action="clear-thread"
+                    aria-label="Clear conversation"
+                    @click=${() => this.clearThread()}
+                  >${icon('trash', 13)}</button>
+                `
+              : nothing}
+            <button
+              type="button"
+              class="om-thread-tool om-thread-close"
+              data-action="close-thread"
+              aria-label="Close conversation"
+              @click=${() => this.closeThread()}
+            >${icon('x', 14)}</button>
+          </div>
+        </div>
+        <div class="om-thread-scroll" ${ref(element => { this.#thread = element; })}>
+          ${showExamples
+            ? html`
+                <div class="om-greeting">
+                  <h3>Ask, open, message or call.</h3>
+                  <p>Grounded in what is on this device.</p>
+                  <div class="om-suggest">
+                    ${EXAMPLES.map(
+                      example => html`
+                        <button
+                          type="button"
+                          data-example=${example}
+                          @click=${() => {
+                            this.draft = example;
+                            this.submit();
+                          }}
+                        >${example}</button>
+                      `,
+                    )}
+                    ${recent.map(
+                      item => html`
+                        <button
+                          type="button"
+                          data-history=${item.id}
+                          @click=${() => item.action()}
+                        >${icon('history', 12)} ${item.label}</button>
+                      `,
+                    )}
+                  </div>
+                </div>
+              `
+            : nothing}
+          ${repeat(
+            this.messages,
+            message => message.id,
+            message => this.messageView(message),
+          )}
+          ${this.busy && !hasStreamingText
+            ? html`<div class="om-thinking"><span class="om-spin">${icon('loader-2', 14)}</span> ${this.busyLabel || 'Asking OpenCode…'}</div>`
+            : nothing}
+          ${this.renderActiveSuggestions()}
+        </div>
+      </div>
+    `;
+  }
+
+  renderKeyPopup() {
+    if (!this.popup) return nothing;
+    return html`
+      <div class="okb-popup" role="listbox" style=${`left:${this.popup.x}px; top:${this.popup.y}px`}>
+        ${this.popup.options.map(
+          option => html`
+            <button
+              type="button"
+              class=${classMap({ 'okb-alt': true, active: this.popup.active === option })}
+              data-char=${option}
+              aria-label=${option}
+              @pointerdown=${event => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (this.#press) return;
+                this.popup = null;
+                this.performKey({ type: 'char', char: option });
+                window.requestAnimationFrame(() => this.#focusInput());
+              }}
+            >${this.popupLabel(option)}</button>
+          `,
+        )}
+      </div>
+    `;
+  }
+
+  renderMenu() {
+    if (!this.menu) return nothing;
+    return html`
+      <div
+        class="om-menu"
+        role="menu"
+        style=${`left:${this.menu.x}px; top:${this.menu.y}px`}
+        @pointerdown=${event => {
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+      >
+        ${this.menu.items.map(
+          item => html`
+            <button
+              type="button"
+              role="menuitem"
+              class=${classMap({ 'om-menu-item': true, danger: Boolean(item.danger) })}
+              data-menu=${item.label}
+              @click=${() => {
+                const action = item.action;
+                this.menu = null;
+                action();
+              }}
+            >${item.icon ? icon(item.icon, 15) : nothing}<span>${item.label}</span></button>
+          `,
+        )}
+      </div>
+    `;
+  }
+
+  render() {
+    const shellStyle = this.dragging
+      ? styleMap({
+          transform: `translateY(${this.dragY}px)`,
+          opacity: String(Math.max(0.3, 1 - this.dragY / 260)),
+        })
+      : styleMap({});
+
+    return html`
+      <section
+        class=${classMap({
+          'orbit-omnibar': true,
+          inactive: !this.active,
+          open: this.open,
+          osk: this.osk,
+          hidden: this.hidden,
+          panel: Boolean(this.panel),
+        })}
+        data-state=${this.hidden ? 'hidden' : this.osk ? 'osk' : this.open ? 'open' : 'collapsed'}
+        data-auto-osk=${this.autoOsk ? 'true' : 'false'}
+        data-input-mode=${this.autoOsk ? 'touch' : 'keyboard'}
+        data-layer=${this.layer}
+        data-panel=${this.panel || 'keys'}
+        aria-label="Omnibar"
+        @pointerdown=${this.#onPointerDown}
+        @pointermove=${event => event.stopPropagation()}
+        @pointerup=${event => event.stopPropagation()}
+        @pointercancel=${event => event.stopPropagation()}
+        @touchstart=${event => event.stopPropagation()}
+        @touchmove=${event => event.stopPropagation()}
+        @touchend=${event => event.stopPropagation()}
+        @touchcancel=${event => event.stopPropagation()}
+      >
+        ${this.renderStatusStrip()}
+
+        <div class="omnibar-dock">
+          <div class="omnibar-layer" ${ref(element => { this.#layer = element; })}>
+            ${this.renderThread()}
+            ${this.renderStageSuggestions()}
+          </div>
+
+          <div
+            class=${classMap({ 'omnibar-shell': true, dragging: this.dragging })}
+            style=${shellStyle}
+          >
+            ${this.renderBank('left')}
+
+            <div class="omnibar-core" @pointerdown=${this.#startDrag}>
+              <div class="omnibar-inputrow">
+              <button
+                type="button"
+                class=${classMap({ 'omnibar-orb': true, on: this.panel === 'emoji' })}
+                data-action="emoji-picker"
+                aria-label="Emoji picker"
+                aria-pressed=${this.panel === 'emoji' ? 'true' : 'false'}
+                @click=${() => this.openEmojiPicker()}
+              >${icon('smile', 16)}</button>
+              <input
+                ${ref(element => { this.#input = element; })}
+                type="text"
+                inputmode="none"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                data-role="omnibar-input"
+                aria-label="Omnibar"
+                placeholder="Ask, open, message, call…"
+                .value=${live(this.draft)}
+                @pointerdown=${event => {
+                  this.#inputPress = true;
+                  this.#startTextPress(event, 'input', this.draft, this.#input);
+                }}
+                @click=${() => this.#openFromInput()}
+                @contextmenu=${event => {
+                  event.preventDefault();
+                  this.openInputContextMenu(event.clientX, event.clientY);
+                }}
+                @input=${event => {
+                  this.draft = event.target.value;
+                  this.#saveSelection();
+                  if (!this.open) {
+                    this.open = true;
+                    this.hidden = false;
+                  }
+                }}
+                @select=${() => this.#saveSelection()}
+                @keyup=${() => this.#saveSelection()}
+                @blur=${() => this.#saveSelection()}
+                @focus=${() => {
+                  // A press-and-hold expands the deck on click instead, so the
+                  // keyboard never mounts underneath the finger mid-tap.
+                  if (this.#inputPress) return;
+                  if (!this.open) {
+                    this.hidden = false;
+                    this.open = true;
+                    const auto = this.#refreshAutoOsk();
+                    this.osk = auto;
+                    this.#autoOskOpen = auto;
+                  }
+                }}
+                @keydown=${event => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (this.menu) this.closeMenu();
+                    else if (this.popup) this.closeKeyPopup();
+                    else if (this.panel) this.panel = '';
+                    else this.#dismiss();
+                  } else if (event.key === 'Enter') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    this.submit();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                class=${classMap({ 'omnibar-tool': true, on: this.osk })}
+                data-action="toggle-osk"
+                aria-label=${this.osk ? 'Hide keyboard' : 'Show keyboard'}
+                aria-pressed=${this.osk ? 'true' : 'false'}
+                @click=${() => this.toggleOsk()}
+              >${icon('keyboard', 16)}</button>
+              <button
+                type="button"
+                class="omnibar-send"
+                data-action="send"
+                aria-label="Send"
+                ?disabled=${this.busy || !this.draft.trim()}
+                @click=${() => this.submit()}
+              >${icon('arrow-up', 16)}</button>
+            </div>
+            ${this.osk
+              ? html`
+                  <div class="omnibar-spine-actions">
+                    <button
+                      type="button"
+                      class="okb-space"
+                      data-action="space"
+                      @pointerdown=${event => this.#beginKeyPress(event, { type: 'char', char: ' ' })}
+                    >space</button>
+                    <button
+                      type="button"
+                      class=${classMap({ 'okb-tool': true, on: this.panel === 'emoji' })}
+                      data-panel="emoji"
+                      aria-label="Emoji"
+                      @click=${() => this.togglePanel('emoji')}
+                    >${icon('smile', 16)}</button>
+                    <button
+                      type="button"
+                      class=${classMap({ 'okb-tool': true, on: this.panel === 'clipboard' })}
+                      data-panel="clipboard"
+                      aria-label="Clipboard"
+                      @click=${() => this.togglePanel('clipboard')}
+                    >${icon('copy', 15)}</button>
+                    <button
+                      type="button"
+                      class="okb-hide"
+                      data-action="hide-osk"
+                      aria-label="Hide keyboard"
+                      @click=${() => this.toggleOsk()}
+                    >${icon('chevron-down', 15)}</button>
+                  </div>
+                `
+              : nothing}
+          </div>
+
+            ${this.renderBank('right')}
+            ${this.renderCompact()}
+            ${this.renderPanel()}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="omnibar-restore"
+          data-action="restore"
+          aria-label="Show omnibar"
+          @click=${() => this.restore()}
+        >${icon('sparkles', 13)} <span>Ask</span></button>
+        ${this.renderKeyPopup()}
+        ${this.renderMenu()}
+      </section>
+    `;
+  }
+}
+
+define('orbit-omnibar', OrbitOmnibar);

@@ -10,7 +10,7 @@ import { ensureBuiltinLambdas } from '../lib/builtin-lambdas.js';
 import { getThreadSummaries } from '../lib/data/inbox.server.js';
 import { createStaticHandler } from './static.mjs';
 import { handleBrightness, handleSystem, handleVolume } from './routes/system.mjs';
-import { handleAssistant } from './routes/assistant.mjs';
+import { handleAssistant, handleAssistantStream } from './routes/assistant.mjs';
 import {
   handleAvatarMedia,
   handleDataList,
@@ -147,6 +147,8 @@ const requestHandler = async (req, res) => {
       if (wantMethod(req, res, 'GET', 'HEAD')) await handleMessageMedia(req, res, pathname.slice('/api/media/message/'.length));
     } else if (pathname.startsWith('/api/media/photo/')) {
       if (wantMethod(req, res, 'GET', 'HEAD')) await handlePhotoMedia(req, res, pathname.slice('/api/media/photo/'.length));
+    } else if (pathname === '/api/assistant/stream') {
+      await handleAssistantStream(req, res);
     } else if (pathname === '/api/assistant') {
       await handleAssistant(req, res, url);
     } else if (pathname === '/api/ingest' || pathname.startsWith('/api/ingest/')) {

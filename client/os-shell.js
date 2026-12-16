@@ -1,14 +1,15 @@
-import { OrbitElement, html, nothing, define, styleMap, ref } from './lib/element.js';
+import { OrbitElement, html, nothing, define, styleMap, ref, repeat } from './lib/element.js';
 import { icon } from './lib/icon.js';
 import { apps, canonicalAppId, quickItems } from './app-registry.js';
 import { APP_TAGS } from './apps/index.js';
-import './ai-overlay.js';
+import './omnibar.js';
+import './globe-wallpaper.js';
 import {
   accent,
   allowNotifications,
+  floatingLayout,
   hiddenHomeApps,
   homeWidget,
-  navMode,
   reduceMotion,
   setToggleValue,
   showHomeLabels,
@@ -16,7 +17,6 @@ import {
   themeLight,
   toggles,
   toggleQuick,
-  wallpaper,
 } from './stores/settings.js';
 import {
   applyBrightness,
@@ -42,7 +42,6 @@ import {
   setBluetoothPower,
   setWifiPower,
   startDeviceRuntime,
-  systemInfo,
   time,
   volume,
   volumeNote,
@@ -55,10 +54,23 @@ import {
   unlockWithPasskey,
 } from './lib/auth.js';
 import { localMirror } from './lib/store.js';
+import { issues, progressGoals } from './stores/trackers.js';
+import { goalProgress, issueProgress } from './lib/progress.js';
+import { readCachedState } from './lib/local-db.js';
+import { getOsStateRecord } from './lib/data-client.js';
 
-const HOME_DOCK = ['people', 'photos', 'browser', 'settings'];
 const DRAWER_CATEGORIES = ['All apps', 'Categories'];
 const CATEGORY_APPS = ['Communication', 'Productivity', 'Media', 'Utilities'];
+
+const LEGACY_FLOAT_KEY = 'orbit-floating-layout-v1';
+const FLOAT_KEY = 'floating-layout';
+const FLOAT_HOLD_MS = 2200;
+const FLOAT_MIN_WIDTH = 64;
+const FLOAT_MIN_HEIGHT = 44;
+const FLOAT_MIN_SCALE = 0.45;
+const FLOAT_MAX_SCALE = 2.6;
+const FLOAT_HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+const clampNumber = (value, min, max) => Math.max(min, Math.min(max, value));
 
 export class OsShell extends OrbitElement {
   activeApp = null;
@@ -70,10 +82,9 @@ export class OsShell extends OrbitElement {
   quickError = '';
   wifiTarget = '';
   wifiPassword = '';
-  page = 0;
   search = '';
   context = null;
-  aiOpen = false;
+  omnibarState = { active: false, open: false, osk: false, hidden: false, panel: '', layer: 'abc' };
   gestureCue = 'none';
   drawerCategory = 'All apps';
   noticeExpanded = null;
@@ -83,6 +94,9 @@ export class OsShell extends OrbitElement {
   authError = '';
   authBusy = false;
   unlockMethod = '';
+  floating = {};
+  activeFloat = '';
+  floatArming = '';
 
   #touchStart = null;
   #pointerStart = null;
@@ -90,17 +104,28 @@ export class OsShell extends OrbitElement {
   #longPress = null;
   #recentTouchStart = null;
   #shell = null;
+  #omnibar = null;
   #mounted = null;
   #mountedId = null;
+  #pendingAction = '';
   #biometricTimer = null;
   #authAbort = null;
+  #floatHold = null;
+  #floatPointers = new Map();
+  #floatDrag = null;
+  #floatPinch = null;
+  #floatResize = null;
+  #floatListeners = false;
+  #floatZ = 20;
+  #floatJust = '';
+  #floatJustTimer = null;
+  #suppressNextClick = false;
+  #savingFloat = false;
 
   onConnected() {
     startDeviceRuntime();
     for (const store of [
       accent,
-      wallpaper,
-      navMode,
       themeLight,
       homeWidget,
       hiddenHomeApps,
@@ -114,21 +139,61 @@ export class OsShell extends OrbitElement {
       notifications,
       time,
       dateLabel,
-      systemInfo,
       brightness,
       brightnessNote,
       volume,
       volumeNote,
       busOnline,
       localMirror,
+      issues,
+      progressGoals,
     ]) {
       this.subscribeStore(store);
     }
+    this.onCleanup(
+      floatingLayout.subscribe(value => {
+        if (this.#savingFloat) return;
+        this.applyFloatingLayout(value);
+      }),
+    );
+    this.applyFloatingLayout(floatingLayout.get());
+    void this.migrateLegacyFloatingLayout();
     this.on(window, 'keydown', event => this.onKeydown(event));
     this.on(window, 'orbit-auth-changed', () => this.refreshAuth());
+    this.on(window, 'resize', () => {
+      if (this.clampAllFloating()) {
+        this.saveFloatingLayout();
+        this.requestUpdate();
+      }
+    });
+    // A long press that lifts a component (or the release of a drag / the
+    // first tap that selects a floating tile) must not also activate it.
+    // The pending flag is one-shot and any fresh press clears it.
+    this.on(
+      window,
+      'pointerdown',
+      () => {
+        this.#suppressNextClick = false;
+      },
+      true,
+    );
+    this.on(
+      window,
+      'click',
+      event => {
+        if (!this.#suppressNextClick) return;
+        this.#suppressNextClick = false;
+        event.preventDefault();
+        event.stopPropagation();
+      },
+      true,
+    );
     this.onCleanup(() => {
       if (this.#longPress) window.clearTimeout(this.#longPress);
       if (this.#biometricTimer) window.clearTimeout(this.#biometricTimer);
+      if (this.#floatJustTimer) window.clearTimeout(this.#floatJustTimer);
+      this.cancelFloatHold();
+      this.removeFloatListeners();
     });
     this.refreshAuth();
   }
@@ -222,6 +287,22 @@ export class OsShell extends OrbitElement {
 
   updated() {
     this.syncApp();
+    if (this.clampAllFloating()) {
+      this.saveFloatingLayout();
+      this.requestUpdate();
+    }
+  }
+
+  clampAllFloating() {
+    if (!this.#shell) return false;
+    let changed = false;
+    for (const entry of Object.values(this.floating)) {
+      const x = entry.x;
+      const y = entry.y;
+      this.clampFloat(entry);
+      if (entry.x !== x || entry.y !== y) changed = true;
+    }
+    return changed;
   }
 
   disconnectedCallback() {
@@ -252,6 +333,11 @@ export class OsShell extends OrbitElement {
     element.onBack = () => this.back();
     element.onClose = () => this.goHome();
     element.onLaunch = id => this.launch(id);
+    if (this.#pendingAction) {
+      const action = this.#pendingAction;
+      this.#pendingAction = '';
+      element.applyAction?.(action);
+    }
   }
 
   unmountApp() {
@@ -262,15 +348,15 @@ export class OsShell extends OrbitElement {
 
   /* -------------------------------------------------------------- commands */
 
-  launch(id) {
+  launch(id, action = '') {
     if (this.locked) return;
     id = canonicalAppId(id);
+    this.#pendingAction = action || '';
     this.activeApp = id;
     this.recentAppIds = [id, ...this.recentAppIds.filter(item => item !== id)];
     this.surface = 'home';
     this.quickPanel = '';
     this.context = null;
-    this.aiOpen = false;
     this.requestUpdate();
   }
 
@@ -282,12 +368,19 @@ export class OsShell extends OrbitElement {
     this.requestUpdate();
   }
 
+  /** Bring the persistent omnibar forward from anywhere on the home surface. */
+  openOmnibar() {
+    if (this.locked) return;
+    this.activeApp = null;
+    this.surface = 'home';
+    this.quickPanel = '';
+    this.shadeExpanded = false;
+    this.context = null;
+    this.requestUpdate();
+    window.requestAnimationFrame(() => this.#omnibar?.openOmnibar());
+  }
+
   back() {
-    if (this.aiOpen) {
-      this.aiOpen = false;
-      this.requestUpdate();
-      return;
-    }
     if (this.context) {
       this.context = null;
       this.requestUpdate();
@@ -310,31 +403,21 @@ export class OsShell extends OrbitElement {
 
   onKeydown(event) {
     if (this.locked) return;
+    const editing =
+      event.target instanceof HTMLInputElement ||
+      event.target instanceof HTMLTextAreaElement ||
+      event.target instanceof HTMLSelectElement ||
+      Boolean(event.target?.isContentEditable);
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
-      this.aiOpen = !this.aiOpen;
-      this.requestUpdate();
+      this.openOmnibar();
       return;
     }
-    if (
-      event.key === 'Escape' ||
-      (event.key === 'Backspace' &&
-        !(event.target instanceof HTMLInputElement) &&
-        !(event.target instanceof HTMLTextAreaElement) &&
-        !(event.target instanceof HTMLSelectElement) &&
-        !event.target?.isContentEditable)
-    ) {
+    if (editing) return;
+    if (event.key === 'Escape' || event.key === 'Backspace') {
       event.preventDefault();
       this.back();
       return;
-    }
-    if (event.key === 'ArrowLeft' && !this.activeApp && !this.aiOpen) {
-      this.page = Math.max(0, this.page - 1);
-      this.requestUpdate();
-    }
-    if (event.key === 'ArrowRight' && !this.activeApp && !this.aiOpen) {
-      this.page = Math.min(1, this.page + 1);
-      this.requestUpdate();
     }
   }
 
@@ -352,9 +435,681 @@ export class OsShell extends OrbitElement {
     return this.recentAppIds.map(id => apps.find(app => app.id === id)).filter(Boolean);
   }
 
-  get batteryLevel() {
-    const battery = systemInfo.get()?.battery;
-    return Number.isFinite(battery?.percent) ? battery.percent : null;
+  /* ----------------------------------------------------- floating components */
+
+  normalizeFloatingLayout(raw) {
+    const next = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return next;
+    let maxZ = 20;
+    for (const [id, entry] of Object.entries(raw)) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      // Weather was removed, and app-grid/dock/page-dot sources are gone from
+      // the home stage; ignore them if an older layout still contains them.
+      if (id === 'weather' || id === 'pagination' || id === 'dock' || id.startsWith('app-')) continue;
+      const x = Number(entry.x);
+      const y = Number(entry.y);
+      const w = Number(entry.w);
+      const h = Number(entry.h);
+      const scale = Number(entry.scale) || 1;
+      if (![x, y, w, h].every(Number.isFinite)) continue;
+      const z = Number(entry.z) || maxZ + 1;
+      next[id] = {
+        id,
+        x,
+        y,
+        w: Math.max(FLOAT_MIN_WIDTH, w),
+        h: Math.max(FLOAT_MIN_HEIGHT, h),
+        baseW: Math.max(FLOAT_MIN_WIDTH, Number(entry.baseW) || w),
+        baseH: Math.max(FLOAT_MIN_HEIGHT, Number(entry.baseH) || h),
+        scale: clampNumber(scale, FLOAT_MIN_SCALE, FLOAT_MAX_SCALE),
+        z,
+        label: typeof entry.label === 'string' ? entry.label : id,
+        html: typeof entry.html === 'string' ? entry.html : '',
+      };
+      maxZ = Math.max(maxZ, z);
+    }
+    return next;
+  }
+
+  serializeFloatingLayout(floating = this.floating) {
+    const out = {};
+    for (const [id, entry] of Object.entries(floating || {})) {
+      if (id === 'weather') continue;
+      out[id] = {
+        x: Math.round(entry.x),
+        y: Math.round(entry.y),
+        w: Math.round(entry.w),
+        h: Math.round(entry.h),
+        baseW: Math.round(entry.baseW ?? entry.w),
+        baseH: Math.round(entry.baseH ?? entry.h),
+        scale: Number(entry.scale.toFixed(3)),
+        z: entry.z,
+        label: entry.label,
+        html: entry.html || '',
+      };
+    }
+    return out;
+  }
+
+  applyFloatingLayout(raw) {
+    const next = this.normalizeFloatingLayout(raw);
+    let maxZ = 20;
+    for (const entry of Object.values(next)) maxZ = Math.max(maxZ, entry.z || 0);
+    this.floating = next;
+    this.#floatZ = maxZ;
+    if (this.activeFloat && !next[this.activeFloat]) this.activeFloat = '';
+    this.requestUpdate();
+  }
+
+  /**
+   * Layout now lives in the durable state atom (IndexedDB mirror + /api/state).
+   * A legacy localStorage layout is imported once when no stored state exists.
+   */
+  async migrateLegacyFloatingLayout() {
+    let raw = null;
+    try {
+      raw = localStorage.getItem(LEGACY_FLOAT_KEY);
+    } catch {
+      return;
+    }
+    if (!raw) return;
+    let legacy = {};
+    try {
+      legacy = this.normalizeFloatingLayout(JSON.parse(raw));
+    } catch {
+      legacy = {};
+    }
+    if (Object.keys(legacy).length === 0) {
+      try {
+        localStorage.removeItem(LEGACY_FLOAT_KEY);
+      } catch {
+        // Storage may be blocked; nothing to migrate.
+      }
+      return;
+    }
+    let hasStored = false;
+    try {
+      const settled = await Promise.allSettled([
+        readCachedState(FLOAT_KEY),
+        getOsStateRecord(FLOAT_KEY),
+      ]);
+      const values = settled.map(result => (result.status === 'fulfilled' ? result.value?.value : null));
+      hasStored = values.some(
+        value => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0,
+      );
+    } catch {
+      hasStored = false;
+    }
+    if (!hasStored) {
+      const serialized = this.serializeFloatingLayout(legacy);
+      this.#savingFloat = true;
+      try {
+        floatingLayout.set(serialized);
+      } finally {
+        this.#savingFloat = false;
+      }
+      this.applyFloatingLayout(serialized);
+    }
+    try {
+      localStorage.removeItem(LEGACY_FLOAT_KEY);
+    } catch {
+      // Ignore a blocked localStorage; the state value is already authoritative.
+    }
+  }
+
+  saveFloatingLayout() {
+    const serialized = this.serializeFloatingLayout(this.floating);
+    this.#savingFloat = true;
+    try {
+      floatingLayout.set(serialized);
+    } finally {
+      this.#savingFloat = false;
+    }
+  }
+
+  shellBounds() {
+    return {
+      w: this.#shell?.clientWidth || window.innerWidth,
+      h: this.#shell?.clientHeight || window.innerHeight,
+    };
+  }
+
+  clampFloat(entry) {
+    const bounds = this.shellBounds();
+    const visibleW = entry.w * entry.scale;
+    const visibleH = entry.h * entry.scale;
+    entry.x = clampNumber(entry.x, 0, Math.max(0, bounds.w - visibleW));
+    entry.y = clampNumber(entry.y, 0, Math.max(0, bounds.h - visibleH));
+  }
+
+  focusFloating(id, force = false) {
+    const entry = this.floating[id];
+    if (!entry) return;
+    const top = Object.values(this.floating).reduce((max, item) => Math.max(max, item.z || 0), 0);
+    const changed = this.activeFloat !== id || force;
+    this.activeFloat = id;
+    if (entry.z <= top) {
+      this.#floatZ += 1;
+      entry.z = this.#floatZ;
+    }
+    if (changed) this.requestUpdate();
+  }
+
+  /* Long-press (2.2s) a `[data-floatable]` component to lift it into a
+     free-floating glass tile. The source stays hidden in its slot so the
+     original layout can be restored with one tap. */
+  armFloatHold(event) {
+    this.cancelFloatHold();
+    if (event.button !== undefined && event.button !== 0) return;
+    if (this.surface !== 'home' || this.locked || this.activeApp || this.context) return;
+    if (this.omnibarState.open) return;
+    if (!(event.target instanceof Element)) return;
+    const target = event.target.closest('[data-floatable="true"][data-float-id]');
+    if (!target || !this.#shell?.contains(target)) return;
+    if (target.closest('.orbit-omnibar, input, textarea, select, [contenteditable="true"]')) return;
+    const id = target.getAttribute('data-float-id');
+    if (!id) return;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const onMove = moveEvent => {
+      if (moveEvent.pointerId !== pointerId) return;
+      if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) <= 8) return;
+      this.cancelFloatHold();
+    };
+    const onUp = upEvent => {
+      if (upEvent.pointerId !== pointerId) return;
+      this.cancelFloatHold();
+    };
+    const onCancel = cancelEvent => {
+      if (cancelEvent.pointerId !== undefined && cancelEvent.pointerId !== pointerId) return;
+      this.cancelFloatHold();
+    };
+    // Real mobile browsers fire `contextmenu` around 500ms into a touch hold.
+    // Swallow it while our hold is arming so the 2.2s float gesture can finish;
+    // a normal right-click (button 2) never arms a hold and stays untouched.
+    const onContext = contextEvent => {
+      if (contextEvent.sourceCapabilities?.firesTouchEvents || contextEvent.button === -1 || contextEvent.button === 0) {
+        contextEvent.preventDefault();
+        contextEvent.stopImmediatePropagation();
+      }
+    };
+    const timer = window.setTimeout(() => this.triggerFloatHold(), FLOAT_HOLD_MS);
+    this.#floatHold = { id, target, pointerId, timer, onMove, onUp, onCancel, onContext };
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+    window.addEventListener('contextmenu', onContext, true);
+    this.floatArming = id;
+    this.requestUpdate();
+  }
+
+  discardFloatHold() {
+    const hold = this.#floatHold;
+    if (!hold) return;
+    window.clearTimeout(hold.timer);
+    window.removeEventListener('pointermove', hold.onMove, true);
+    window.removeEventListener('pointerup', hold.onUp, true);
+    window.removeEventListener('pointercancel', hold.onCancel, true);
+    window.removeEventListener('contextmenu', hold.onContext, true);
+    this.#floatHold = null;
+  }
+
+  cancelFloatHold() {
+    if (!this.#floatHold && !this.floatArming) return;
+    this.discardFloatHold();
+    this.floatArming = '';
+    this.requestUpdate();
+  }
+
+  triggerFloatHold() {
+    const hold = this.#floatHold;
+    if (!hold) return;
+    this.discardFloatHold();
+    this.floatArming = '';
+    // Drop the arming scale before measuring so the floating tile starts at
+    // the component's true layout size, not its pressed size.
+    hold.target.classList.remove('is-arming');
+    this.#suppressNextClick = true;
+    this.floatComponent(hold.id, hold.target);
+    navigator.vibrate?.(12);
+  }
+
+  floatComponent(id, source) {
+    if (!this.#shell || !source) return;
+    const shellRect = this.#shell.getBoundingClientRect();
+    const rect = source.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const top = Object.values(this.floating).reduce((max, item) => Math.max(max, item.z || 0), this.#floatZ);
+    this.#floatZ = Math.max(this.#floatZ, top) + 1;
+    const entry = {
+      id,
+      x: rect.left - shellRect.left,
+      y: rect.top - shellRect.top,
+      w: rect.width,
+      h: rect.height,
+      baseW: rect.width,
+      baseH: rect.height,
+      scale: 1,
+      z: this.#floatZ,
+      label: source.getAttribute('data-float-label') || source.getAttribute('aria-label') || id,
+      html: source.innerHTML,
+    };
+    this.clampFloat(entry);
+    this.floating = { ...this.floating, [id]: entry };
+    this.activeFloat = id;
+    this.#floatJust = id;
+    window.clearTimeout(this.#floatJustTimer);
+    this.#floatJustTimer = window.setTimeout(() => {
+      if (this.#floatJust === id) {
+        this.#floatJust = '';
+        this.requestUpdate();
+      }
+    }, 520);
+    this.saveFloatingLayout();
+    this.requestUpdate();
+  }
+
+  dockFloating(id) {
+    if (!this.floating[id]) return;
+    const next = { ...this.floating };
+    delete next[id];
+    this.floating = next;
+    if (this.activeFloat === id) this.activeFloat = '';
+    this.saveFloatingLayout();
+    this.requestUpdate();
+  }
+
+  zoomFloat(id, factor) {
+    const entry = this.floating[id];
+    if (!entry) return;
+    const nextScale = clampNumber(entry.scale * factor, FLOAT_MIN_SCALE, FLOAT_MAX_SCALE);
+    if (Math.abs(nextScale - entry.scale) < 0.001) return;
+    const visibleW = entry.w * entry.scale;
+    const visibleH = entry.h * entry.scale;
+    const nextW = entry.w * nextScale;
+    const nextH = entry.h * nextScale;
+    entry.x += (visibleW - nextW) / 2;
+    entry.y += (visibleH - nextH) / 2;
+    entry.scale = nextScale;
+    this.clampFloat(entry);
+    this.activeFloat = id;
+    this.saveFloatingLayout();
+    this.requestUpdate();
+  }
+
+  resetFloatSize(id) {
+    const entry = this.floating[id];
+    if (!entry) return;
+    const centerX = entry.x + (entry.w * entry.scale) / 2;
+    const centerY = entry.y + (entry.h * entry.scale) / 2;
+    entry.w = Math.max(FLOAT_MIN_WIDTH, entry.baseW || entry.w);
+    entry.h = Math.max(FLOAT_MIN_HEIGHT, entry.baseH || entry.h);
+    entry.scale = 1;
+    entry.x = centerX - entry.w / 2;
+    entry.y = centerY - entry.h / 2;
+    this.clampFloat(entry);
+    this.activeFloat = id;
+    this.saveFloatingLayout();
+    this.requestUpdate();
+  }
+
+  ensureFloatListeners() {
+    if (this.#floatListeners) return;
+    this.#floatListeners = true;
+    window.addEventListener('pointermove', this.onFloatPointerMove, true);
+    window.addEventListener('pointerup', this.onFloatPointerUp, true);
+    window.addEventListener('pointercancel', this.onFloatPointerUp, true);
+  }
+
+  removeFloatListeners() {
+    if (!this.#floatListeners) return;
+    this.#floatListeners = false;
+    window.removeEventListener('pointermove', this.onFloatPointerMove, true);
+    window.removeEventListener('pointerup', this.onFloatPointerUp, true);
+    window.removeEventListener('pointercancel', this.onFloatPointerUp, true);
+    this.#floatPointers.clear();
+    this.#floatDrag = null;
+    this.#floatPinch = null;
+    this.#floatResize = null;
+  }
+
+  onFloatPointerDown(event, id) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('.float-toolbar, .float-handle')) return;
+    event.stopPropagation();
+    const entry = this.floating[id];
+    if (!entry) return;
+    const wasActive = this.activeFloat === id;
+    if (!wasActive) {
+      // First tap selects an existing floating tile; the second operates it.
+      this.#suppressNextClick = true;
+    }
+    this.focusFloating(id);
+    const shellRect = this.#shell.getBoundingClientRect();
+    this.#floatPointers.set(event.pointerId, { id, x: event.clientX, y: event.clientY });
+    const sameItem = [...this.#floatPointers.entries()].filter(([, point]) => point.id === id);
+    if (sameItem.length >= 2) {
+      const pair = sameItem.slice(-2).map(([, point]) => point);
+      this.#floatDrag = null;
+      this.#floatPinch = {
+        id,
+        distance: Math.hypot(pair[0].x - pair[1].x, pair[0].y - pair[1].y) || 1,
+        mid: { x: (pair[0].x + pair[1].x) / 2, y: (pair[0].y + pair[1].y) / 2 },
+        start: { x: entry.x, y: entry.y, scale: entry.scale },
+        shellLeft: shellRect.left,
+        shellTop: shellRect.top,
+      };
+    } else {
+      this.#floatDrag = {
+        id,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        originX: entry.x,
+        originY: entry.y,
+        moved: false,
+      };
+    }
+    this.ensureFloatListeners();
+  }
+
+  onFloatPointerMove = event => {
+    const pointer = this.#floatPointers.get(event.pointerId);
+    if (!pointer) return;
+    pointer.x = event.clientX;
+    pointer.y = event.clientY;
+    const resize = this.#floatResize;
+    if (resize && resize.pointerId === event.pointerId) {
+      event.preventDefault();
+      const entry = this.floating[resize.id];
+      if (!entry) return;
+      const bounds = this.shellBounds();
+      const dx = event.clientX - resize.startX;
+      const dy = event.clientY - resize.startY;
+      const s = resize.scale;
+      let x = resize.x;
+      let y = resize.y;
+      let w = resize.w;
+      let h = resize.h;
+      if (resize.dir.includes('e')) {
+        const maxW = Math.max(FLOAT_MIN_WIDTH, (bounds.w - resize.x) / s);
+        w = clampNumber(resize.w + dx / s, FLOAT_MIN_WIDTH, maxW);
+      }
+      if (resize.dir.includes('w')) {
+        const right = resize.x + resize.w * s;
+        const maxW = Math.max(FLOAT_MIN_WIDTH, right / s);
+        w = clampNumber(resize.w - dx / s, FLOAT_MIN_WIDTH, maxW);
+        x = right - w * s;
+      }
+      if (resize.dir.includes('s')) {
+        const maxH = Math.max(FLOAT_MIN_HEIGHT, (bounds.h - resize.y) / s);
+        h = clampNumber(resize.h + dy / s, FLOAT_MIN_HEIGHT, maxH);
+      }
+      if (resize.dir.includes('n')) {
+        const bottom = resize.y + resize.h * s;
+        const maxH = Math.max(FLOAT_MIN_HEIGHT, bottom / s);
+        h = clampNumber(resize.h - dy / s, FLOAT_MIN_HEIGHT, maxH);
+        y = bottom - h * s;
+      }
+      entry.x = x;
+      entry.y = y;
+      entry.w = w;
+      entry.h = h;
+      this.requestUpdate();
+      return;
+    }
+    const pinch = this.#floatPinch;
+    if (pinch && pinch.id === pointer.id) {
+      const points = [...this.#floatPointers.values()].filter(point => point.id === pinch.id).slice(-2);
+      if (points.length < 2) return;
+      event.preventDefault();
+      const entry = this.floating[pinch.id];
+      if (!entry) return;
+      const distance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y) || 1;
+      const mid = { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 };
+      const scale = clampNumber(pinch.start.scale * (distance / pinch.distance), FLOAT_MIN_SCALE, FLOAT_MAX_SCALE);
+      const localX = (pinch.mid.x - pinch.shellLeft - pinch.start.x) / pinch.start.scale;
+      const localY = (pinch.mid.y - pinch.shellTop - pinch.start.y) / pinch.start.scale;
+      entry.scale = scale;
+      entry.x = mid.x - pinch.shellLeft - localX * scale;
+      entry.y = mid.y - pinch.shellTop - localY * scale;
+      this.clampFloat(entry);
+      this.requestUpdate();
+      return;
+    }
+    const drag = this.#floatDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+    drag.moved = true;
+    event.preventDefault();
+    const entry = this.floating[drag.id];
+    if (!entry) return;
+    entry.x = drag.originX + dx;
+    entry.y = drag.originY + dy;
+    this.clampFloat(entry);
+    this.requestUpdate();
+  };
+
+  onFloatPointerUp = event => {
+    if (!this.#floatPointers.has(event.pointerId)) {
+      if (this.#floatResize && this.#floatResize.pointerId === event.pointerId) {
+        this.#floatResize = null;
+        this.saveFloatingLayout();
+        if (!this.#floatPointers.size) this.removeFloatListeners();
+      }
+      return;
+    }
+    this.#floatPointers.delete(event.pointerId);
+    const resize = this.#floatResize;
+    if (resize && resize.pointerId === event.pointerId) {
+      this.#floatResize = null;
+      this.saveFloatingLayout();
+    }
+    const drag = this.#floatDrag;
+    if (drag && drag.pointerId === event.pointerId) {
+      if (drag.moved) {
+        this.#suppressNextClick = true;
+        this.saveFloatingLayout();
+      }
+      this.#floatDrag = null;
+    }
+    if (this.#floatPinch) {
+      const remaining = [...this.#floatPointers.values()].filter(point => point.id === this.#floatPinch.id);
+      if (remaining.length < 2) {
+        this.#floatPinch = null;
+        this.saveFloatingLayout();
+      }
+    }
+    if (this.#floatPointers.size === 0 && !this.#floatResize && !this.#floatPinch) {
+      this.removeFloatListeners();
+    }
+  };
+
+  onFloatResizeStart(event, id, dir) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const entry = this.floating[id];
+    if (!entry) return;
+    this.focusFloating(id);
+    this.#floatResize = {
+      id,
+      dir,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: entry.x,
+      y: entry.y,
+      w: entry.w,
+      h: entry.h,
+      scale: entry.scale,
+    };
+    this.#floatPointers.set(event.pointerId, { id, x: event.clientX, y: event.clientY });
+    this.ensureFloatListeners();
+  }
+
+  onFloatWheel(event, id) {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.zoomFloat(id, event.deltaY < 0 ? 1.06 : 1 / 1.06);
+  }
+
+  onFloatClick(event, id) {
+    if (!(event.target instanceof Element)) return;
+    if (!event.target.closest('.floating-raw')) return;
+    const button = event.target.closest('[data-app-id]');
+    const appId = button?.getAttribute('data-app-id');
+    if (appId) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.launch(appId);
+    }
+  }
+
+  applyRawFloat(element, entry) {
+    if (!element) return;
+    const token = `${entry.id}:${(entry.html || '').length}`;
+    if (element.dataset.floatRendered === token) return;
+    element.dataset.floatRendered = token;
+    element.innerHTML = entry.html || '';
+  }
+
+  renderFloatingContent(entry) {
+    const id = entry.id;
+    if (id === 'clock') {
+      return html`<div class="clock-widget"><span>${time.get()}</span><small>${dateLabel.get()}</small></div>`;
+    }
+    if (id === 'ai') {
+      return html`
+        <button class="ai-launch" @click=${() => this.openOmnibar()} aria-label="Ask Orbit">${icon('sparkles', 17)}</button>
+      `;
+    }
+    if (id === 'edit') {
+      return html`
+        <button class="edit-trigger" @click=${() => {
+          this.surface = 'edit';
+          this.requestUpdate();
+        }} aria-label="Personalize home"><span></span><span></span><span></span></button>
+      `;
+    }
+    if (id === 'widget-added') {
+      return html`
+        <button class="widget-added" @click=${() => homeWidget.set(false)}>
+          ${icon('calendar-days')} Tap to configure widget
+        </button>
+      `;
+    }
+    if (id.startsWith('app-')) {
+      const app = apps.find(item => item.id === id.slice('app-'.length));
+      if (app) return this.appIcon(app, { onClick: () => this.launch(app.id) });
+    }
+    return html`<div class="floating-raw" ${ref(element => this.applyRawFloat(element, entry))}></div>`;
+  }
+
+  renderFloatingItem(entry) {
+    const active = this.activeFloat === entry.id;
+    const justLifted = this.#floatJust === entry.id;
+    const label = entry.label || entry.id;
+    const style = styleMap({
+      left: `${entry.x}px`,
+      top: `${entry.y}px`,
+      width: `${entry.w * entry.scale}px`,
+      height: `${entry.h * entry.scale}px`,
+      zIndex: String(entry.z || 30),
+    });
+    const contentStyle = styleMap({
+      width: `${entry.w}px`,
+      height: `${entry.h}px`,
+      transform: `scale(${entry.scale})`,
+    });
+    return html`
+      <div
+        class=${`floating-item ${active ? 'active' : ''} ${justLifted ? 'just-lifted' : ''} ${entry.y < 58 ? 'toolbar-below' : ''}`.trim()}
+        data-floating-id=${entry.id}
+        data-float-active=${active ? 'true' : 'false'}
+        data-float-scale=${entry.scale.toFixed(2)}
+        style=${style}
+        @pointerdown=${event => {
+          event.stopPropagation();
+          this.onFloatPointerDown(event, entry.id);
+        }}
+        @pointermove=${event => event.stopPropagation()}
+        @pointerup=${event => event.stopPropagation()}
+        @pointercancel=${event => event.stopPropagation()}
+        @touchstart=${event => event.stopPropagation()}
+        @touchmove=${event => event.stopPropagation()}
+        @touchend=${event => event.stopPropagation()}
+        @touchcancel=${event => event.stopPropagation()}
+        @wheel=${event => this.onFloatWheel(event, entry.id)}
+        @click=${event => this.onFloatClick(event, entry.id)}
+      >
+        <div class="floating-content" style=${contentStyle}>
+          ${this.renderFloatingContent(entry)}
+        </div>
+        ${FLOAT_HANDLES.map(
+          dir => html`
+            <span
+              class=${`float-handle float-handle-${dir}`}
+              data-float-handle=${dir}
+              aria-hidden="true"
+              @pointerdown=${event => this.onFloatResizeStart(event, entry.id, dir)}
+            ></span>
+          `,
+        )}
+        <div
+          class="float-toolbar"
+          role="toolbar"
+          aria-label=${`Adjust ${label}`}
+          @pointerdown=${event => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            data-float-action="zoom-out"
+            aria-label="Zoom out"
+            @click=${() => this.zoomFloat(entry.id, 1 / 1.1)}
+          >−</button>
+          <button
+            type="button"
+            data-float-action="reset-size"
+            class="float-zoom-value"
+            aria-label="Reset zoom and size"
+            @click=${() => this.resetFloatSize(entry.id)}
+          >${Math.round(entry.scale * 100)}%</button>
+          <button
+            type="button"
+            data-float-action="zoom-in"
+            aria-label="Zoom in"
+            @click=${() => this.zoomFloat(entry.id, 1.1)}
+          >${icon('plus', 13)}</button>
+          <span class="float-toolbar-divider" aria-hidden="true"></span>
+          <button
+            type="button"
+            data-float-action="dock"
+            aria-label="Return to home layout"
+            @click=${() => this.dockFloating(entry.id)}
+          >${icon('layout-grid', 13)}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  renderFloating() {
+    const entries = Object.values(this.floating).sort((a, b) => (a.z || 0) - (b.z || 0));
+    if (!entries.length) return nothing;
+    return html`
+      <div class="floating-layer" aria-label="Floating components">
+        ${repeat(
+          entries,
+          entry => entry.id,
+          entry => this.renderFloatingItem(entry),
+        )}
+      </div>
+    `;
   }
 
   /* -------------------------------------------------------------- gestures */
@@ -370,7 +1125,7 @@ export class OsShell extends OrbitElement {
   }
 
   beginGesture(point) {
-    if (this.aiOpen || this.locked) return;
+    if (this.locked) return;
     this.#touchStart = { ...point, time: Date.now(), lastMove: Date.now() };
     if (this.gestureCue !== 'none') {
       this.gestureCue = 'none';
@@ -383,7 +1138,7 @@ export class OsShell extends OrbitElement {
   }
 
   moveGesture(point) {
-    if (this.aiOpen || !this.#touchStart) return;
+    if (!this.#touchStart) return;
     const start = this.#touchStart;
     const dx = point.x - start.x;
     const dy = point.y - start.y;
@@ -415,7 +1170,7 @@ export class OsShell extends OrbitElement {
       this.#longPress = null;
     }
     this.gestureCue = 'none';
-    if (this.aiOpen || !this.#touchStart) {
+    if (!this.#touchStart) {
       this.requestUpdate();
       return;
     }
@@ -462,8 +1217,6 @@ export class OsShell extends OrbitElement {
     } else if ((fromLeft && dx > 60) || (fromRight && dx < -60)) {
       this.back();
       return;
-    } else if (!this.activeApp && this.surface === 'home' && horizontal && Math.abs(dx) > 60) {
-      this.page = dx < 0 ? 1 : 0;
     } else if (this.surface === 'drawer' && horizontal && Math.abs(dx) > 70) {
       this.drawerCategory = dx < 0 ? 'Categories' : 'All apps';
     }
@@ -483,6 +1236,7 @@ export class OsShell extends OrbitElement {
   }
 
   onPointerDown(event) {
+    this.armFloatHold(event);
     if (event.pointerType === 'touch' || event.button !== 0) return;
     if (
       event.target instanceof Element &&
@@ -507,6 +1261,7 @@ export class OsShell extends OrbitElement {
   }
 
   onPointerUp(event) {
+    if (this.#floatHold && this.#floatHold.pointerId === event.pointerId) this.cancelFloatHold();
     const wasActive = Boolean(this.#pointerStart);
     const dragged = this.#pointerDragging;
     this.#pointerStart = null;
@@ -526,6 +1281,7 @@ export class OsShell extends OrbitElement {
   }
 
   onPointerCancel() {
+    if (this.#floatHold) this.cancelFloatHold();
     this.#pointerStart = null;
     this.#pointerDragging = false;
     if (this.#longPress) {
@@ -558,10 +1314,16 @@ export class OsShell extends OrbitElement {
 
   /* ----------------------------------------------------------- fragments */
 
-  appIcon(app, { small = false, onClick, onContextMenu } = {}) {
+  appIcon(app, { small = false, onClick, onContextMenu, floatId = '' } = {}) {
+    const lifted = floatId && this.floating[floatId];
+    const arming = floatId && this.floatArming === floatId;
     return html`
       <button
-        class=${`app-icon group flex flex-col items-center gap-1.5 ${small ? 'w-[58px]' : 'w-[66px]'}`}
+        class=${`app-icon group flex flex-col items-center gap-1.5 ${small ? 'w-[58px]' : 'w-[66px]'} ${lifted ? 'is-floating-source' : ''} ${arming ? 'is-arming' : ''}`.replace(/\s+/g, ' ').trim()}
+        data-app-id=${app.id}
+        data-floatable=${floatId ? 'true' : nothing}
+        data-float-id=${floatId || nothing}
+        data-float-label=${floatId ? app.label : nothing}
         @click=${onClick ?? (() => undefined)}
         @contextmenu=${onContextMenu ?? (() => undefined)}
         aria-label=${`Open ${app.label}`}
@@ -571,43 +1333,6 @@ export class OsShell extends OrbitElement {
           style=${styleMap({ '--app-color': app.color })}
         >${icon(app.icon, small ? 23 : 25)}</span>
         ${small || !showHomeLabels.get() ? nothing : html`<span class="max-w-full truncate text-[11px] leading-tight text-white/90">${app.label}</span>`}
-      </button>
-    `;
-  }
-
-  renderStatusBar() {
-    const level = this.batteryLevel;
-    const battery = systemInfo.get()?.battery;
-    const wifi = wifiState.get();
-    const bluetooth = bluetoothState.get();
-    const powerLabel = level != null ? `${level}%` : battery?.acPresent ? 'AC' : '—';
-    return html`
-      <button
-        class="status-bar absolute inset-x-0 top-0 z-20 flex h-12 items-center justify-between px-7 text-[12px] font-semibold text-white"
-        @click=${() => {
-          this.surface = 'shade';
-          this.shadeExpanded = false;
-          this.quickPanel = '';
-          this.requestUpdate();
-        }}
-        aria-label="Open notifications and quick settings"
-      >
-        <span class="flex items-center gap-1.5"><span>${time.get()}</span><span class="status-dot"></span></span>
-        <span class="flex items-center gap-1.5">
-          ${bluetooth.powered
-            ? icon('bluetooth', 13)
-            : icon('bluetooth-off', 13, { className: 'status-icon-off' })}
-          ${icon('signal', 15)}
-          ${wifi.powered
-            ? icon('wifi', 15)
-            : icon('wifi-off', 15, { className: 'status-icon-off' })}
-          <span class="battery-shell">
-            <span
-              style=${`width:${level != null ? Math.max(6, Math.min(100, level)) : 0}%`}
-            ></span>
-          </span>
-          <span class="text-[10px]">${powerLabel}</span>
-        </span>
       </button>
     `;
   }
@@ -1034,122 +1759,86 @@ export class OsShell extends OrbitElement {
   }
 
   renderHome() {
-    const homeApps = this.homeApps;
-    const dock = HOME_DOCK.map(id => apps.find(app => app.id === id)).filter(Boolean);
+    const sourceClass = (id, base) =>
+      `${base} ${this.floating[id] ? 'is-floating-source' : ''} ${this.floatArming === id ? 'is-arming' : ''}`
+        .replace(/\s+/g, ' ')
+        .trim();
+    const issueSummary = issueProgress(issues.get());
+    const goalSummary = goalProgress(progressGoals.get());
+    const formatGoalTotal = value =>
+      Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
     return html`
-      <div class="home-screen">
+      <div class="home-screen home-stage">
         <div class="home-topline">
-          <button class="weather-chip" @click=${() => this.launch('browser')}>
-            ${icon('cloud', 19)}
-            <span><b>19°</b><small>Clear skies</small></span>
-          </button>
           <div class="home-tools">
-            <button class="ai-launch" @click=${() => {
-              this.aiOpen = true;
-              this.requestUpdate();
-            }} aria-label="Open Orbit AI">${icon('sparkles', 17)}</button>
-            <button class="edit-trigger" @click=${() => {
-              this.surface = 'edit';
-              this.requestUpdate();
-            }} aria-label="Personalize home"><span></span><span></span><span></span></button>
+            <button
+              class=${sourceClass('ai', 'ai-launch')}
+              data-floatable="true"
+              data-float-id="ai"
+              data-float-label="Orbit AI"
+              @click=${() => this.openOmnibar()}
+              aria-label="Ask Orbit"
+            >${icon('sparkles', 17)}</button>
+            <button
+              class=${sourceClass('edit', 'edit-trigger')}
+              data-floatable="true"
+              data-float-id="edit"
+              data-float-label="Personalize home"
+              @click=${() => {
+                this.surface = 'edit';
+                this.requestUpdate();
+              }}
+              aria-label="Personalize home"
+            ><span></span><span></span><span></span></button>
           </div>
         </div>
-        <div class="clock-widget"><span>${time.get()}</span><small>${dateLabel.get()}</small></div>
-        ${this.page === 0
+        <div
+          class=${sourceClass('clock', 'clock-widget')}
+          data-floatable="true"
+          data-float-id="clock"
+          data-float-label="Clock"
+        ><span>${time.get()}</span><small>${dateLabel.get()}</small></div>
+        <div class="home-trackers" aria-label="Issue and progress trackers">
+          <button class="home-tracker-card" data-tracker="issues" @click=${() => this.launch('issues')}>
+            <span class="home-tracker-head">
+              <span class="home-tracker-icon">${icon('alert-triangle', 15)}</span>
+              <span class="home-tracker-copy">
+                <small>Issues</small>
+                <b>${issueSummary.open ? `${issueSummary.open} open` : issueSummary.total ? 'All resolved' : 'No issues'}</b>
+              </span>
+              <span class="home-tracker-percent">${issueSummary.percent}%</span>
+            </span>
+            <span class="home-tracker-meter"><i style=${`width:${issueSummary.percent}%`}></i></span>
+            <small class="home-tracker-foot">${issueSummary.total ? `${issueSummary.done}/${issueSummary.total} resolved` : 'Tap to add'}</small>
+          </button>
+          <button class="home-tracker-card" data-tracker="progress" @click=${() => this.launch('progress')}>
+            <span class="home-tracker-head">
+              <span class="home-tracker-icon">${icon('gauge', 15)}</span>
+              <span class="home-tracker-copy">
+                <small>Progress</small>
+                <b>${goalSummary.goals ? `${goalSummary.percent}%` : 'No goals'}</b>
+              </span>
+              <span class="home-tracker-percent">${goalSummary.goals ? `${formatGoalTotal(goalSummary.current)}/${formatGoalTotal(goalSummary.target)}` : '—'}</span>
+            </span>
+            <span class="home-tracker-meter"><i style=${`width:${goalSummary.percent}%`}></i></span>
+            <small class="home-tracker-foot">${goalSummary.goals ? `${goalSummary.goals} goal${goalSummary.goals === 1 ? '' : 's'} tracked` : 'Tap to add'}</small>
+          </button>
+        </div>
+        ${homeWidget.get()
           ? html`
-              <div class="home-grid">
-                ${homeApps.slice(0, 8).map(
-                  app => html`
-                    <div
-                      @contextmenu=${event => {
-                        event.preventDefault();
-                        this.openContext(app);
-                      }}
-                      @touchstart=${() => this.startLongPress(app)}
-                      @touchend=${() => {
-                        if (this.#longPress) {
-                          window.clearTimeout(this.#longPress);
-                          this.#longPress = null;
-                        }
-                      }}
-                    >
-                      ${this.appIcon(app, {
-                        onClick: () => this.launch(app.id),
-                        onContextMenu: event => {
-                          event.preventDefault();
-                          this.openContext(app);
-                        },
-                      })}
-                    </div>
-                  `,
-                )}
+              <div class="home-widget-slot">
+                <button
+                  class=${sourceClass('widget-added', 'widget-added')}
+                  data-floatable="true"
+                  data-float-id="widget-added"
+                  data-float-label="Calendar widget"
+                  @click=${() => homeWidget.set(false)}
+                >
+                  ${icon('calendar-days')} Tap to configure widget
+                </button>
               </div>
-              ${this.renderHomeSearch()}
             `
-          : html`
-              <div class="home-grid home-grid-secondary">
-                ${homeApps.slice(8).map(
-                  app => html`
-                    <div @contextmenu=${event => {
-                      event.preventDefault();
-                      this.openContext(app);
-                    }}>${this.appIcon(app, { onClick: () => this.launch(app.id) })}</div>
-                  `,
-                )}
-                ${homeWidget.get()
-                  ? html`<button class="widget-added" @click=${() => homeWidget.set(false)}>
-                      ${icon('calendar-days')} Tap to configure widget
-                    </button>`
-                  : nothing}
-              </div>
-              ${this.renderHomeSearch()}
-            `}
-        <div class="home-pagination">
-          <button class=${this.page === 0 ? 'selected' : ''} @click=${() => {
-            this.page = 0;
-            this.requestUpdate();
-          }}></button>
-          <button class=${this.page === 1 ? 'selected' : ''} @click=${() => {
-            this.page = 1;
-            this.requestUpdate();
-          }}></button>
-        </div>
-        <div class="dock">
-          ${dock.map(app => this.appIcon(app, { small: true, onClick: () => this.launch(app.id) }))}
-        </div>
-      </div>
-    `;
-  }
-
-  renderHomeSearch() {
-    return html`
-      <div
-        class="home-search"
-        role="button"
-        tabindex="0"
-        @click=${() => {
-          this.surface = 'drawer';
-          this.requestUpdate();
-        }}
-        @keydown=${event => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            this.surface = 'drawer';
-            this.requestUpdate();
-          }
-        }}
-      >
-        ${icon('search', 17)}<span>Search anything</span>
-        <button
-          type="button"
-          class="ai-trigger"
-          @click=${event => {
-            event.stopPropagation();
-            this.aiOpen = true;
-            this.requestUpdate();
-          }}
-          aria-label="Ask Orbit AI"
-        >${icon('sparkles', 15)}</button>
+          : nothing}
       </div>
     `;
   }
@@ -1236,21 +1925,8 @@ export class OsShell extends OrbitElement {
         </div>
         <p>Make this space yours.</p>
         <div class="setting-line">
-          <span>Grid size</span>
-          <small>Adapts to screen width</small>
-        </div>
-        <div class="setting-line">
-          <span>App labels</span>
-          <button
-            class=${`toggle ${showHomeLabels.get() ? 'on' : ''}`}
-            aria-label="App labels"
-            aria-pressed=${showHomeLabels.get() ? 'true' : 'false'}
-            @click=${() => showHomeLabels.set(!showHomeLabels.get())}
-          ><i></i></button>
-        </div>
-        <div class="setting-line">
-          <span>Wallpaper</span>
-          <button class="selection-pill" @click=${() => this.launch('settings')}>Change</button>
+          <span>Globe shader</span>
+          <button class="selection-pill" @click=${() => this.launch('settings')}>Tune</button>
         </div>
         <button class="edit-action" @click=${() => homeWidget.set(!homeWidget.get())}>
           ${icon('plus', 18)} ${homeWidget.get() ? 'Remove widget' : 'Add a widget'}
@@ -1591,14 +2267,17 @@ export class OsShell extends OrbitElement {
 
   render() {
     const light = themeLight.get();
-    const mode = navMode.get();
     const isHome = !this.activeApp && (this.surface === 'home' || this.surface === 'edit');
-    const wallpaperVisible = this.surface === 'home' || this.surface === 'drawer' || this.surface === 'edit';
+    const wallpaperVisible = this.locked || this.surface === 'home' || this.surface === 'drawer' || this.surface === 'edit';
+    const omnibarActive =
+      !this.locked && !this.activeApp && (this.surface === 'home' || this.surface === 'edit');
+    const omnibarDeck = omnibarActive && this.omnibarState.open && !this.omnibarState.hidden;
+    const omnibarOsk = omnibarDeck && this.omnibarState.osk;
     const currentApp = this.activeApp ? apps.find(app => app.id === this.activeApp) : null;
     return html`
       <main
         class=${`os-stage ${light ? 'light-mode' : ''} ${reduceMotion.get() ? 'reduce-motion' : ''}`}
-        style=${styleMap({ '--accent': accent.get(), '--wallpaper': `url("${wallpaper.get() || './orbit-wallpaper.png'}")` })}
+        style=${styleMap({ '--accent': accent.get() })}
         @touchstart=${event => this.onTouchStart(event)}
         @touchmove=${event => this.onTouchMove(event)}
         @touchend=${event => this.onTouchEnd(event)}
@@ -1609,14 +2288,20 @@ export class OsShell extends OrbitElement {
         @touchcancel=${() => this.onPointerCancel()}
       >
         <div
-          class="phone-shell"
+          class=${`phone-shell ${this.locked ? 'locked' : ''} ${omnibarDeck ? 'omnibar-open' : ''} ${omnibarOsk ? 'omnibar-osk' : ''}`.replace(/\s+/g, ' ').trim()}
           ${ref(element => {
             this.#shell = element;
           })}
           data-cue=${this.gestureCue}
+          data-omnibar=${this.omnibarState.hidden ? 'hidden' : this.omnibarState.osk ? 'osk' : this.omnibarState.open ? 'open' : 'collapsed'}
         >
-          <div class=${`wallpaper ${wallpaperVisible ? 'wallpaper-visible' : ''}`}></div>
-          ${this.renderStatusBar()}
+          <orbit-wallpaper
+            class=${`wallpaper ${wallpaperVisible ? 'wallpaper-visible' : ''}`}
+            .accent=${accent.get()}
+            .light=${light}
+            .active=${wallpaperVisible}
+            .reducedMotion=${reduceMotion.get()}
+          ></orbit-wallpaper>
           ${isHome ? this.renderHome() : nothing}
           ${this.surface === 'drawer' && !this.activeApp ? this.renderDrawer() : nothing}
           ${this.activeApp
@@ -1625,24 +2310,13 @@ export class OsShell extends OrbitElement {
           ${this.surface === 'edit' && !this.activeApp ? this.renderEditSheet() : nothing}
           ${this.surface === 'recents' ? this.renderRecents() : nothing}
           ${this.surface === 'shade' ? this.renderShade() : nothing}
+          ${!this.locked && !this.activeApp && this.surface === 'home' ? this.renderFloating() : nothing}
           ${this.context ? this.renderContext() : nothing}
           ${this.locked ? this.renderLockScreen() : nothing}
-          ${mode === 'buttons' && !this.locked
-            ? html`
-                <div class="three-button-nav">
-                  <button @click=${() => this.back()}>${icon('chevron-left')}</button>
-                  <button @click=${() => this.goHome()}><span></span></button>
-                  <button @click=${() => {
-                    this.surface = 'recents';
-                    this.requestUpdate();
-                  }}>${icon('grid-2x2')}</button>
-                </div>
-              `
-            : nothing}
           ${!this.locked
             ? html`
                 <button
-                  class=${`gesture-bar ${mode === 'buttons' ? 'nav-buttons' : ''}`}
+                  class="gesture-bar"
                   aria-label="Go home"
                   @click=${() => this.tapGestureBar()}
                   @contextmenu=${event => {
@@ -1654,7 +2328,7 @@ export class OsShell extends OrbitElement {
               `
             : nothing}
           ${!this.locked ? html`<div class="gesture-hint" aria-hidden="true"></div>` : nothing}
-          ${!this.locked && mode === 'gesture'
+          ${!this.locked
             ? html`
                 <div class="edge-back" aria-hidden="true"></div>
                 <div class="side-gesture" aria-hidden="true"></div>
@@ -1675,10 +2349,23 @@ export class OsShell extends OrbitElement {
           </div>
           <div class="edge-cue edge-cue-left" aria-hidden="true"></div>
           <div class="edge-cue edge-cue-right" aria-hidden="true"></div>
-          <orbit-ai .open=${this.aiOpen && !this.locked} .onClose=${() => {
-            this.aiOpen = false;
-            this.requestUpdate();
-          }}></orbit-ai>
+          <orbit-omnibar
+            ${ref(element => {
+              this.#omnibar = element;
+            })}
+            .active=${omnibarActive}
+            @orbit-launch=${event => this.launch(event.detail.id, event.detail.action)}
+            @orbit-open-shade=${() => {
+              this.surface = 'shade';
+              this.shadeExpanded = false;
+              this.quickPanel = '';
+              this.requestUpdate();
+            }}
+            @orbit-omnibar-state=${event => {
+              this.omnibarState = event.detail;
+              this.requestUpdate();
+            }}
+          ></orbit-omnibar>
         </div>
       </main>
     `;

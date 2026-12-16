@@ -16,6 +16,7 @@ import '../builtin-apps.js';
 import './console.js';
 import './logs.js';
 import './services.js';
+import './trackers.js';
 
 export const APP_TAGS = {
   people: 'orbit-app-people',
@@ -23,6 +24,8 @@ export const APP_TAGS = {
   contacts: 'orbit-app-people',
   doorbell: 'orbit-app-people',
   accounts: 'orbit-app-accounts',
+  issues: 'orbit-app-issues',
+  progress: 'orbit-app-progress',
   calendar: 'orbit-app-calendar',
   photos: 'orbit-app-photos',
   music: 'orbit-app-music',

@@ -65,7 +65,8 @@ Raspberry Pi kiosk notes (7" 800x480 DSI touch display, Alpine):
   from `sysinit`, and enable the udev OpenRC services.
 - Wi-Fi power toggling uses `rfkill block/unblock wlan` before falling back to
   `iwctl adapter ... Powered`, because turning the iwd adapter off can crash
-  iwd on brcmfmac. Keep `/usr/share/dbus-1/system-services/net.connman.iwd.service`
+  iwd on brcmfmac. After unblocking, the bridge reconnects to the strongest
+  visible saved network. Keep `/usr/share/dbus-1/system-services/net.connman.iwd.service`
   `Exec` pointed at `/usr/libexec/iwd` and keep
   `/usr/libexec/dbus-daemon-launch-helper` setuid so `iwctl` can activate iwd
   after boot or a crash.
@@ -251,6 +252,61 @@ Vault/credentials sheet. Resource loading through the host proxy
 (`POST /api/web/fetch`) and the stored `web-tokenize`, `web-select` and
 `web-rewrite` lambdas are the local pipeline passes; the iframe remains the
 fallback path.
+
+### Omnibar and assistant replies
+
+The shell has no separate status bar or bottom dock. Time, radio state, signal
+and battery live in the omnibar's background-free status strip, and tapping the
+strip opens the shade. The omnibar handles app launches, music commands, calls
+and recent commands locally; suggestions and history come from the entity,
+contact and command APIs. Other prompts post to `/api/assistant/stream`; the
+Node bridge lazily starts its own `opencode serve --hostname 127.0.0.1 --port 0`
+with a random `OPENCODE_PASSWORD`, or uses `OPENCODE_SERVER_URL` /
+`OPENCODE_URL` plus `OPENCODE_PASSWORD` when supplied.
+`ORBIT_OPENCODE_TIMEOUT_MS` overrides the five-minute reply timeout. Deltas are
+relayed as server-sent events and the session id is kept in
+`orbit-assistant-session-v1` so follow-up prompts share context; clearing the
+conversation starts a fresh session. Project instructions in `AGENTS.md` are
+loaded into OpenCode sessions; `ORBIT_OPENCODE_AGENT` / `OPENCODE_AGENT` and
+`ORBIT_OPENCODE_MODEL` / `OPENCODE_MODEL` (`provider/model`) optionally pin an
+agent and model.
+
+When OpenCode fails (rate limit, provider error, timeout) the stream sends a
+`fallback` event with the error reason and the omnibar shows that reason above
+the local answer instead of presenting the fallback as an assistant reply.
+`lib/assistant.server.js` only searches stored data for short or explicit
+search queries; source-code and free-form questions report that OpenCode is
+unavailable rather than dumping keyword-matched docs/wiki rows.
+
+Replies stream inline in the omnibar conversation thread as background-free
+token text with a live caret, instead of opening a separate assistant window.
+User prompts are plain right-aligned text in the same thread. Static builds skip
+the stream and use the local `/api/assistant` answer through the same inline
+path.
+
+### Home layout, trackers and IndexedDB explorer
+
+The home screen has no weather widget, dock or status bar; only the clock,
+Orbital AI/edit controls and the issue/progress tracker cards live over the
+wallpaper. Long-press a floatable control to detach it, drag/resize it, and its
+geometry is saved through the `floating-layout` state atom (IndexedDB mirror
+plus `/api/state`, so it survives reloads and syncs between tabs/tabs and the
+bridge). A legacy `localStorage` `orbit-floating-layout-v1` layout is imported
+once when no stored layout exists, and removed `weather`, dock and old app-grid
+entries are dropped.
+
+Issues and progress goals are durable `mongoAtom` state (`client/stores/trackers.js`)
+shown as tappable summary cards on the home screen and full apps (`Issues`,
+`Progress`). Both use the same `client/lib/progress.js` arithmetic, so the
+percentage on a home card, the tracker summary and the progress action all
+agree.
+
+Settings → Storage renders the local mirror status plus an **IndexedDB
+explorer** (`client/apps/idb-explorer.js`). It lists the browser-owned
+databases `orbit-browser` (`kv`, `documents`, `events`, `fs_nodes`,
+`fs_revisions`, `services`) and `orbit-local` (`state`, `outbox`, `pages`),
+their record counts, and lets you select a store and inspect/filter record JSON
+read-only. This is the same data the shell reads and writes in static mode.
 
 ### Files, workspace and lambda tests
 

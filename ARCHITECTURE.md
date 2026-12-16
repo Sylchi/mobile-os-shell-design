@@ -263,6 +263,16 @@ in-process browser bus (`browser-events.js` + optional `BroadcastChannel`);
   Writes paint locally and queue; replay is triggered only by writes, the
   browser `online` event, or returning to visibility. There is no retry
   timer/polling loop. In static mode IndexedDB is already the source of truth.
+  Durable shell preferences include the dragged/resized `floating-layout`
+  geometry, issue tracker and progress goal lists, and connect to the UI
+  through `mongoAtom`; there is no `localStorage` layout copy after the
+  one-time legacy migration.
+- `client/lib/idb-explorer.js` + `client/apps/idb-explorer.js`: the read-only
+  IndexedDB explorer mounted under Settings → Storage. It enumerates
+  `orbit-browser` and `orbit-local` object stores and records through the same
+  connections as the runtime, including counts, key paths, filtering and JSON
+  detail. `client/lib/progress.js` is the single progress percentage/aggregate
+  helper for issue and goal trackers.
 - The browser app uses the Node framing proxy (`:3001`) when `/api/web/config`
   reports `proxy: true`. In static mode it loads sites directly in a sandboxed
   same-origin-allowed iframe (`proxy: false`) and uses direct CDP autofill when
