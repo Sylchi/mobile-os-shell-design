@@ -22,6 +22,10 @@ const outDir = path.resolve(root, process.argv[2] || process.env.STATIC_OUT_DIR 
 const publicDir = path.join(root, 'public');
 const clientDir = path.join(root, 'client');
 
+function escapeAttr(value) {
+  return String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
 async function countFiles(dir) {
   let count = 0;
   const entries = await readdir(dir, { withFileTypes: true });
