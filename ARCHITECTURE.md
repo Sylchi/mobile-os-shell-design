@@ -24,7 +24,9 @@ generates `icons.svg`, and optionally injects `<meta name="orbit-relay-url">`,
 An optional `orbit-host-url` loopback bridge receives `/api/system/*` and
 `/api/network/*` requests from `client/lib/api-client.js`; `scripts/pi-host-bridge.mjs`
 reuses the Node radio/system route handlers over TLS and proxies CDP at the
-same origin for HTTPS-hosted deployments.
+same origin for HTTPS-hosted deployments. `scripts/pi-kiosk.mjs` supervises
+the bridge and a `cage`/Chromium kiosk on the Pi, disabling Chromium's Local
+Network Access checks for the public-HTTPS-to-loopback bridge.
 The result is plain static files (servable from any web root or GitHub Pages
 subpath). There is no server process and no bundler. In this mode
 `client/lib/api-client.js` routes every `/api/*` call to

@@ -48,7 +48,10 @@ static shell's `/api/system/*` and `/api/network/*` calls (Wi-Fi/Bluetooth,
 brightness, volume) at a loopback HTTPS bridge; `scripts/pi-host-bridge.mjs`
 is the Raspberry Pi kiosk implementation, serving those routes and proxying
 Chromium CDP under the same TLS origin so an HTTPS page avoids mixed content
-and Private Network Access blocks. The default relay is
+and Private Network Access blocks. `scripts/pi-kiosk.mjs` is the Pi tty1
+supervisor: it keeps that bridge running, waits for a valid clock and reachable
+Pages host, then launches `cage` + Chromium with CDP on loopback and retries
+with the software renderer after fast GPU/DRM failures. The default relay is
 `ws://172.245.67.49:9002` (the `ws-bridge` host with Tor SOCKS); the direct CDP
 default is `http://127.0.0.1:9222`. Browsers block `ws://`/`http://` from an
 HTTPS page, so an HTTPS-hosted shell must point these at TLS-terminated
