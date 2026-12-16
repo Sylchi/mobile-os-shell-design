@@ -1,6 +1,6 @@
 /**
- * Launcher metadata. `icon` is a symbol id in `db.icons`, not a component:
- * the whole ~7k Tabler catalog is already in MongoDB.
+ * Launcher metadata. `icon` is a symbol id in the shared SVG sprite
+ * (`public/icons.svg`), resolved through `client/lib/icon.js`.
  */
 export const apps = [
   { id: 'people', label: 'People', icon: 'contact-round', color: '#68c99b', subtitle: 'Messages & calls' },
@@ -17,6 +17,7 @@ export const apps = [
   { id: 'mail', label: 'Mail', icon: 'mail', color: '#64a7df', subtitle: 'Inbox' },
   { id: 'camera', label: 'Camera', icon: 'camera', color: '#d3d5d9', subtitle: 'Capture a moment' },
   { id: 'vault', label: 'Vault', icon: 'shield', color: '#c0a46b', subtitle: 'Local secrets' },
+  { id: 'console', label: 'Console', icon: 'terminal', color: '#4f8f7d', subtitle: 'Run JavaScript in this window' },
   { id: 'logs', label: 'System Log', icon: 'scroll-text', color: '#8fb7d9', subtitle: 'Logs, events & config' },
 ];
 

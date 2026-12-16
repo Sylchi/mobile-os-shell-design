@@ -17,7 +17,8 @@ orbit-app-camera,
 orbit-app-music,
 orbit-app-settings,
 orbit-app-clock,
-orbit-app-calculator {
+orbit-app-calculator,
+orbit-app-console {
   display: contents;
 }
 
@@ -1800,4 +1801,268 @@ orbit-app-calculator {
 
 .orbit-needs-card {
   margin: 2px 0 10px;
+}
+
+/* ---------------------------------------------------------------- Console */
+
+.console-page {
+  padding-bottom: 0;
+}
+
+.console-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+  padding: 0 16px 10px;
+  color: var(--subtle);
+  font-size: 10.5px;
+}
+
+.console-toolbar button,
+.console-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 11px;
+  color: #e6f4ef;
+  background: #ffffff0d;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 11px;
+}
+
+.console-toolbar button:disabled,
+.console-actions button:disabled {
+  opacity: 0.45;
+}
+
+.console-body,
+.console-history {
+  padding: 0;
+}
+
+.console-history {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  flex: 1;
+  min-height: 0;
+  padding: 2px 16px 14px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.console-empty {
+  margin: auto 0;
+  padding: 16px 2px;
+  color: var(--subtle);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.console-empty b {
+  display: block;
+  margin-bottom: 4px;
+  color: #dcece7;
+  font-size: 13px;
+}
+
+.console-empty code {
+  color: #bfe6da;
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+}
+
+.console-entry {
+  flex-shrink: 0;
+  overflow: hidden;
+  background: #0d1214;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.console-entry.error {
+  border-color: #ed707845;
+}
+
+.console-entry-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  background: #ffffff07;
+}
+
+.console-prompt {
+  flex-shrink: 0;
+  color: var(--accent);
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.console-source {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: #e8f6f1;
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.console-duration {
+  flex-shrink: 0;
+  padding-top: 2px;
+  color: var(--subtle);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.console-entry.running .console-duration {
+  color: var(--accent);
+}
+
+.console-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 11px 0;
+}
+
+.console-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.console-line .console-level {
+  flex-shrink: 0;
+  padding-top: 2px;
+  color: var(--subtle);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.console-line pre,
+.console-result,
+.console-error {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: #cfe6df;
+  font-family: ui-monospace, monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.console-line.warn pre,
+.console-line.warn .console-level {
+  color: #e2b95f;
+}
+
+.console-line.error pre,
+.console-line.error .console-level {
+  color: #f0a0a0;
+}
+
+.console-line.info pre,
+.console-line.info .console-level {
+  color: #9fc9e8;
+}
+
+.console-result {
+  padding: 8px 11px 10px;
+  color: #9fe0cc;
+}
+
+.console-error {
+  padding: 8px 11px 10px;
+  color: #f0b4b8;
+}
+
+.console-composer {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 8px;
+  padding: 10px 16px 12px;
+  background: #0a0e10;
+  border-top: 1px solid var(--line);
+}
+
+.console-composer .code-editor {
+  min-height: 86px;
+  max-height: 200px;
+}
+
+.console-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.console-hint {
+  color: var(--subtle);
+  font-size: 10px;
+}
+
+.console-actions button.primary {
+  padding: 8px 16px;
+  color: #07110e;
+  background: var(--accent);
+  border-color: transparent;
+  font-weight: 650;
+}
+
+.light-mode .console-entry {
+  background: #e5e9e8;
+  border-color: #17201e14;
+}
+
+.light-mode .console-entry-head {
+  background: #17201e08;
+}
+
+.light-mode .console-source,
+.light-mode .console-line pre,
+.light-mode .console-result,
+.light-mode .console-empty b {
+  color: #17201e;
+}
+
+.light-mode .console-composer {
+  background: #f0f3f2;
+  border-color: #17201e14;
+}
+
+.light-mode .console-toolbar button,
+.light-mode .console-actions button {
+  color: #17201e;
+  background: #17201e0a;
+  border-color: #17201e1f;
+}
+
+.light-mode .console-actions button.primary {
+  color: #07110e;
+  background: var(--accent);
+}
+
+@media (min-width: 601px) {
+  .console-toolbar,
+  .console-history,
+  .console-composer {
+    padding-left: 32px;
+    padding-right: 32px;
+  }
 }

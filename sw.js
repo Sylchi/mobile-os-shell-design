@@ -10,7 +10,6 @@
  * Strategy:
  *   - navigation        → network first, cached scope root as the SPA fallback
  *   - shell assets      → network first, cached copy offline
- *   - icon sprite       → network first, cached copy offline
  *   - photo thumbs/avatars → cache first (immutable URLs), capped
  *   - every other /api/ → untouched; the data layer has its own local store
  *
@@ -143,7 +142,7 @@ async function warm(urls) {
     if (relevantToScope(url.pathname) === false) continue;
     const rel = relativePath(url.pathname);
     if (rel === null) continue;
-    if (rel.startsWith('api/') && rel !== 'api/icons.svg') continue;
+    if (rel.startsWith('api/')) continue;
     if (seen.has(url.href)) continue;
     seen.add(url.href);
     allowed.push(url.href);
@@ -311,11 +310,6 @@ self.addEventListener('fetch', event => {
 
   const rel = relativePath(url.pathname);
   if (rel === null) return;
-
-  if (rel === 'api/icons.svg') {
-    event.respondWith(networkFirst(request).catch(() => Response.error()));
-    return;
-  }
 
   if (rel.startsWith('api/media/photo-thumb/')) {
     if (url.searchParams.get('size') === 'full') return;
