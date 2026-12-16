@@ -282,6 +282,13 @@ in-process browser bus (`browser-events.js` + optional `BroadcastChannel`);
   vendored Tabler catalog and pinned list (`ingest/icons/*`) with
   `npm run icons:build`. Both the Node bridge (`public/`) and the static build
   serve the same file; the service worker caches it for offline boots.
+- `client/globe-wallpaper.js` + `client/lib/earth-tiles.js`: the home wallpaper
+  ray-sphere shader samples bundled NASA Earth textures from `public/textures/`
+  and progressively overlays keyless Esri World Imagery tiles (whole-world z2
+  then z3 stitched into a Web Mercator canvas) when online, with attribution,
+  exponential retry on `online`/visibility, bundled-texture fallback when
+  blocked/offline, bundled-only preview, and a CSS fallback when WebGL fails.
+  `public/sw.js` precaches `textures/` alongside `client/`.
 - The Console app (`client/apps/console.js`) evaluates JavaScript directly in
   the shell's window context via `client/lib/console-eval.js`, capturing
   `console` output, return values and errors with top-level `await` support.

@@ -36,6 +36,12 @@ adds host radios/system controls, ingestion, and the OpenCode assistant.
   or implement the browser-local path in `client/lib/static-api.js`.
 - Keep shell UI background-free over the wallpaper: text shadows and subtle
   borders only where existing styles establish them.
+- The home wallpaper (`client/globe-wallpaper.js` + `client/lib/earth-tiles.js`)
+  is a real-Earth WebGL globe: bundled NASA textures in `public/textures/` are
+  the offline/base layer, and keyless Esri World Imagery tiles overlay it when
+  online (keep the *Powered by Esri* attribution visible whenever they do). No
+  bundler, no Cesium/three.js dependency. Keep the `textures/` entries in
+  `public/sw.js` so offline boots still have the globe.
 - Preserve user changes in the working tree; do not reset or rewrite unrelated files.
 
 ## Assistant / Orbit AI

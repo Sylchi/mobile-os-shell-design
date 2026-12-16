@@ -4575,6 +4575,35 @@ orbit-wallpaper .wallpaper-canvas {
   display: block;
 }
 
+orbit-wallpaper .wallpaper-credit {
+  position: absolute;
+  right: 14px;
+  bottom: clamp(72px, 9vh, 96px);
+  z-index: 2;
+  max-width: calc(100% - 28px);
+  color: #ffffff85;
+  font-size: 8.5px;
+  line-height: 1.35;
+  letter-spacing: 0.015em;
+  text-align: right;
+  text-shadow: 0 1px 6px #000000d9;
+  pointer-events: none;
+  user-select: none;
+}
+
+orbit-wallpaper .wallpaper-credit:empty {
+  display: none;
+}
+
+.light-mode orbit-wallpaper .wallpaper-credit {
+  color: #10201db8;
+  text-shadow: 0 1px 8px #ffffffb3;
+}
+
+orbit-wallpaper.wallpaper-preview .wallpaper-credit {
+  display: none;
+}
+
 orbit-wallpaper[data-wallpaper-mode="css"] {
   background:
     radial-gradient(circle at 50% 48%, color-mix(in srgb, var(--accent, #73b9a2), transparent 46%) 0 17%, color-mix(in srgb, var(--accent, #73b9a2), transparent 82%) 27%, transparent 44%),
@@ -4759,6 +4788,30 @@ orbit-wallpaper.wallpaper-preview {
 
 /* ------------------------------------------- trackers, progress & IndexedDB */
 
+@media (min-width: 601px) {
+  /* Keep the tracker row compact so it reads as a pair of cards over the
+     globe instead of a full-width bar. */
+  .home-trackers {
+    width: 100%;
+    max-width: 560px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}
+
+/* The real-Earth globe is brighter than the old procedural shader; stronger
+   shadows and deeper glass keep the clock and trackers legible over land. */
+.home-stage .clock-widget {
+  text-shadow:
+    0 2px 28px #000000a6,
+    0 1px 4px #00000066;
+}
+
+.home-stage .clock-widget small {
+  color: #ffffffeb;
+  text-shadow: 0 1px 14px #000000b3;
+}
+
 .home-topline {
   justify-content: flex-end;
 }
@@ -4778,11 +4831,12 @@ orbit-wallpaper.wallpaper-preview {
   padding: 10px 12px;
   text-align: left;
   color: #f5f7f7;
-  background: #0e141647;
-  border: 1px solid #ffffff24;
+  background: #0a1115a8;
+  border: 1px solid #ffffff2e;
   border-radius: 16px;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 10px 28px #0000003d, inset 0 1px #ffffff12;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   transition: background 0.18s, transform 0.18s;
 }
 

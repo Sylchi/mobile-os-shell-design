@@ -208,6 +208,9 @@ Suites:
 - `test/static-transport.test.mjs` — direct CDP discovery/evaluate, the
   `ws-bridge` ping/tunnel/relay HTTP contract, transport fallback and HTTPS
   mixed-content errors against local test servers.
+- `test/earth-tiles.test.mjs` — Esri World Imagery tile URL order, mosaic
+  dimensions/coordinates, tile stitching, partial-failure rejection, aborts
+  and timeouts.
 
 Repository test history (`test_runs` / `test_cases`) is exposed through
 `GET /api/tests/summary`, `GET /api/tests/runs?limit=&ok=` and
@@ -307,6 +310,21 @@ databases `orbit-browser` (`kv`, `documents`, `events`, `fs_nodes`,
 `fs_revisions`, `services`) and `orbit-local` (`state`, `outbox`, `pages`),
 their record counts, and lets you select a store and inspect/filter record JSON
 read-only. This is the same data the shell reads and writes in static mode.
+
+### Real-Earth globe wallpaper
+
+The home wallpaper (`client/globe-wallpaper.js`) is a ray-sphere WebGL globe
+rendered from bundled NASA textures in `public/textures/` (Blue Marble day,
+Black Marble city lights, cloud cover, ocean mask) with a sun terminator,
+drifting clouds, ocean glint, atmosphere bloom, starfield and orbital arcs.
+When the network is reachable it progressively overlays keyless Esri World
+Imagery tiles (`client/lib/earth-tiles.js`, z2 then z3 stitched into a
+Web Mercator texture) and shows the *Powered by Esri* attribution; if Esri is
+blocked, slow or offline the globe stays on the bundled textures (with
+backoff and reconnect retry). The settings preview uses the bundled textures
+only, and WebGL failure falls back to the CSS globe. `public/sw.js` precaches
+the textures for offline boots. `test/earth-tiles.test.mjs` covers tile URL
+order, mosaic coordinates, stitching, failure rejection, aborts and timeouts.
 
 ### Files, workspace and lambda tests
 

@@ -992,7 +992,7 @@ export class SettingsApp extends OrbitElement {
         </div>
         <div class="wallpaper-switcher">
           <div class="section-label">GLOBE SHADER</div>
-          <p class="wallpaper-status">Live procedural wallpaper · follows your accent color</p>
+          <p class="wallpaper-status">Real-Earth globe · live Esri imagery online, bundled NASA textures offline</p>
         </div>
       `;
     }

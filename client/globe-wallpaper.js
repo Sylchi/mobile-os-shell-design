@@ -1,13 +1,25 @@
 import { OrbitElement, define, html, ref } from './lib/element.js';
+import {
+  ESRI_IMAGERY_ATTRIBUTION,
+  ESRI_IMAGERY_CREDIT,
+  loadEarthMosaic,
+} from './lib/earth-tiles.js';
 
 /*
- * Procedural home wallpaper.
+ * Live Earth home wallpaper.
  *
- * The old raster wallpaper is replaced by a small WebGL canvas whose fragment
- * shader draws a slowly turning globe, atmosphere rim, orbital rings and
- * pointer parallax. It follows the shell accent, switches to a light palette
- * with the theme, freezes on reduce-motion and falls back to a CSS radial
- * glow when WebGL is unavailable.
+ * A ray-sphere WebGL shader renders the real planet from bundled NASA
+ * textures: Blue Marble daylight, Black Marble night lights, cloud cover and
+ * an ocean mask, with a sun terminator, city lights, animated clouds, ocean
+ * glint, atmosphere scattering, a layered starfield and subtle orbital arcs.
+ *
+ * When the network is available it progressively drapes keyless Esri World
+ * Imagery tiles (the same public base layer God's Eye View uses) over the
+ * bundled globe at z2 then z3. If the tiles are blocked, slow or offline the
+ * globe stays on the bundled textures and retries when the browser reconnects.
+ *
+ * It also keeps the shell's fold transition for the assistant sheet and
+ * freezes on reduce-motion.
  */
 
 const VERTEX_SOURCE = `
@@ -30,6 +42,16 @@ uniform vec3 u_accent;
 uniform vec2 u_pointer;
 uniform float u_light;
 uniform float u_fold;
+uniform float u_earth;
+uniform float u_liveMix;
+uniform sampler2D u_day;
+uniform sampler2D u_night;
+uniform sampler2D u_clouds;
+uniform sampler2D u_water;
+uniform sampler2D u_liveTex;
+
+const float PI = 3.141592653589793;
+const float TAU = 6.283185307179586;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -60,138 +82,248 @@ float fbm(vec2 p) {
   return value;
 }
 
+vec3 rotateY(vec3 v, float a) {
+  float c = cos(a);
+  float s = sin(a);
+  return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+}
+
+vec3 rotateZ(vec3 v, float a) {
+  float c = cos(a);
+  float s = sin(a);
+  return vec3(c * v.x - s * v.y, s * v.x + c * v.y, v.z);
+}
+
+vec2 equirectUv(vec3 n) {
+  float lon = atan(n.x, n.z);
+  float lat = asin(clamp(n.y, -1.0, 1.0));
+  return vec2(lon / TAU + 0.5, lat / PI + 0.5);
+}
+
+vec2 mercatorUv(vec3 n) {
+  float lon = atan(n.x, n.z);
+  float lat = asin(clamp(n.y, -1.0, 1.0));
+  // Web Mercator's useful latitude limit (the Esri tile pyramid's edge).
+  float clamped = clamp(lat, -1.4835, 1.4835);
+  float merc = log(tan(PI * 0.25 + clamped * 0.5));
+  return vec2(lon / TAU + 0.5, 0.5 + merc / TAU);
+}
+
 void main() {
   vec2 res = u_res;
-  vec2 uv = (gl_FragCoord.xy - 0.5 * res) / min(res.x, res.y);
-  vec2 p = uv + u_pointer * vec2(0.020, 0.015);
+  vec2 screenUv = (gl_FragCoord.xy - 0.5 * res) / min(res.x, res.y);
+  vec2 uv = screenUv + u_pointer * vec2(0.012, 0.009);
   float t = u_time;
 
   // Deep space to petrol gradient; pale haze in light mode.
-  vec3 darkBg = mix(vec3(0.010, 0.023, 0.030), vec3(0.022, 0.050, 0.061), clamp(uv.y + 0.55, 0.0, 1.0));
-  vec3 lightBg = mix(vec3(0.92, 0.95, 0.94), vec3(0.76, 0.84, 0.85), clamp(uv.y + 0.55, 0.0, 1.0));
+  vec3 darkBg = mix(vec3(0.006, 0.015, 0.024), vec3(0.020, 0.038, 0.055), clamp(uv.y + 0.55, 0.0, 1.0));
+  vec3 lightBg = mix(vec3(0.93, 0.96, 0.95), vec3(0.76, 0.85, 0.86), clamp(uv.y + 0.55, 0.0, 1.0));
   vec3 col = mix(darkBg, lightBg, u_light);
   vec3 accent = u_accent;
 
-  // Wide screens pull the globe in between the clock and the dock; narrow
-  // portrait screens keep the larger centered globe.
+  // A soft galactic band behind the planet, only in the dark palette.
+  float band = exp(-pow(uv.x * 0.44 + uv.y * 0.90 - 0.10, 2.0) * 4.4);
+  float dust = fbm(uv * 3.6 + vec2(1.7, 4.2));
+  col += vec3(0.065, 0.095, 0.155) * band * (0.30 + 0.70 * dust) * (1.0 - u_light) * 0.62;
+
+  // Two star layers: a dense dim field and a sparse set of brighter stars.
+  vec2 sp1 = uv * 92.0 + vec2(t * 0.01, -t * 0.006);
+  vec2 cell1 = floor(sp1);
+  vec2 f1 = fract(sp1) - 0.5;
+  float h1 = hash21(cell1);
+  float star1 = smoothstep(0.085, 0.0, length(f1)) * step(0.982, h1);
+  float tw1 = 0.55 + 0.45 * sin(t * (0.65 + h1 * 1.8) + h1 * 31.0);
+  col += vec3(0.72, 0.86, 1.0) * star1 * tw1 * mix(0.88, 0.12, u_light);
+
+  vec2 sp2 = uv * 43.0 + vec2(11.0, 4.0 - t * 0.008);
+  vec2 cell2 = floor(sp2);
+  vec2 f2 = fract(sp2) - 0.5;
+  float h2 = hash21(cell2);
+  float star2 = smoothstep(0.040, 0.0, length(f2)) * step(0.992, h2);
+  float tw2 = 0.62 + 0.38 * sin(t * (0.9 + h2 * 2.2) + h2 * 17.0);
+  col += vec3(0.98, 0.94, 0.84) * star2 * tw2 * 1.7 * mix(0.9, 0.16, u_light);
+
+  // The globe is the focal point: large in portrait, sized by height in wide
+  // viewports and nudged below the clock/tracker stack.
   float aspect = res.x / max(res.y, 1.0);
   float wide = smoothstep(0.9, 1.5, aspect);
-  vec2 center = vec2(0.0, mix(-0.02, -0.083, wide));
-  float radius = mix(0.355, 0.292, wide);
-  vec2 rel = p - center;
+  vec2 center = vec2(0.0, mix(-0.172, -0.14, wide));
+  float radius = mix(0.435, 0.33, wide);
+  vec2 rel = screenUv + u_pointer * vec2(0.016, 0.012) - center;
   float fold = clamp(u_fold, 0.0, 1.0);
-  // Folded flat: squash the sphere into a wide sheet while keeping the same
-  // surface shading, so the globe visibly flattens instead of cross-fading.
   vec2 foldedRel = vec2(rel.x / mix(1.0, 1.55, fold), rel.y / mix(1.0, 0.36, fold));
   vec2 shapeRel = mix(rel, foldedRel, fold);
   float gd = length(shapeRel);
 
-  // Soft accent halo spilling out behind the globe.
-  float halo = exp(-max(gd - radius, 0.0) * 5.6);
-  col += accent * halo * mix(0.22, 0.12, u_light);
+  // Outer atmosphere: a broad atmospheric bloom plus a tighter limb halo.
+  vec2 sun2d = normalize(vec2(-0.46, 0.34) + u_pointer * vec2(0.08, 0.04));
+  float haloAngle = clamp(dot(rel / max(gd, 1e-4), sun2d) * 0.5 + 0.58, 0.0, 1.0);
+  vec3 airColor = mix(vec3(0.26, 0.56, 0.98), accent, 0.38);
+  float outerHalo = exp(-max(gd - radius, 0.0) * 7.2);
+  float tightHalo = exp(-max(gd - radius, 0.0) * 26.0);
+  col += airColor * outerHalo * mix(0.10, 0.78, haloAngle) * mix(1.0, 0.38, u_light) * (1.0 - fold * 0.35);
+  col += accent * tightHalo * 0.20 * mix(1.0, 0.45, u_light);
 
-  // Sparse twinkling stars, mostly invisible in light mode.
-  vec2 starUv = uv * 78.0;
-  vec2 starCell = floor(starUv);
-  vec2 starF = fract(starUv) - 0.5;
-  float starHash = hash21(starCell);
-  float star = smoothstep(0.085, 0.0, length(starF)) * step(0.986, starHash);
-  float twinkle = 0.55 + 0.45 * sin(t * (0.65 + starHash * 1.8) + starHash * 31.0);
-  col += vec3(0.72, 0.92, 0.95) * star * twinkle * mix(0.85, 0.12, u_light) * mix(1.0, 0.45, fold);
-
-  // Tilted elliptical orbit rings + a satellite riding the outer ring.
-  float ringRot = -0.34;
+  // Thin orbital arcs around the planet, drawn behind it.
+  float ringRot = -0.36;
   float cr = cos(ringRot);
   float sr = sin(ringRot);
   vec2 rp = vec2(cr * shapeRel.x - sr * shapeRel.y, sr * shapeRel.x + cr * shapeRel.y);
-  float ellipse = length(vec2(rp.x / 1.56, rp.y / 0.45));
-  float ringInner = smoothstep(0.010, 0.0, abs(ellipse - 0.68));
-  float ringOuter = smoothstep(0.007, 0.0, abs(ellipse - 0.82));
-  float ringSweep = 0.36 + 0.34 * sin(atan(rp.y, rp.x) * 2.0 + t * 0.32);
-  col += accent * (ringInner * 0.42 + ringOuter * 0.17) * ringSweep * mix(1.0, 0.5, u_light);
+  float ellipse = length(vec2(rp.x / 0.74, rp.y / 0.245));
+  float ringInner = smoothstep(0.0055, 0.0, abs(ellipse - 0.66));
+  float ringOuter = smoothstep(0.0038, 0.0, abs(ellipse - 0.79));
+  float ringSweep = 0.28 + 0.30 * sin(atan(rp.y, rp.x) * 2.0 + t * 0.24);
+  col += accent * (ringInner * 0.34 + ringOuter * 0.14) * ringSweep * mix(1.0, 0.45, u_light) * (1.0 - fold * 0.75);
 
-  float orbit = t * 0.30;
-  vec2 satLocal = vec2(cos(orbit) * 1.56 * 0.68, sin(orbit) * 0.45 * 0.68);
+  float orbit = t * 0.26;
+  vec2 satLocal = vec2(cos(orbit) * 0.74 * 0.66, sin(orbit) * 0.245 * 0.66);
   vec2 satWorld = vec2(cr * satLocal.x + sr * satLocal.y, -sr * satLocal.x + cr * satLocal.y);
   vec2 satFolded = vec2(satWorld.x / mix(1.0, 1.55, fold), satWorld.y / mix(1.0, 0.36, fold));
   float satDist = length(shapeRel - satFolded);
-  col += accent * exp(-satDist * 130.0) * 1.4;
-  col += vec3(0.9, 1.0, 0.96) * exp(-satDist * 420.0) * 0.9;
+  col += accent * exp(-satDist * 150.0) * 1.05 * (1.0 - fold * 0.8);
+  col += vec3(0.94, 1.0, 0.97) * exp(-satDist * 460.0) * mix(0.75, 0.35, u_light);
 
-  // The globe itself: procedural continents, clouds, soft grid and limb glow.
-  if (gd < radius * 1.35) {
-    if (gd < radius) {
-      vec2 q = shapeRel / radius;
-      float q2 = dot(q, q);
-      float z = sqrt(max(0.0, 1.0 - q2));
-      vec3 n = vec3(q.x, q.y, z);
+  // Planet disc.
+  if (gd < radius) {
+    vec2 q = shapeRel / radius;
+    float q2 = dot(q, q);
+    float z = sqrt(max(0.0, 1.0 - q2));
+    vec3 n = normalize(vec3(q.x, q.y, z));
+    vec3 viewDir = vec3(0.0, 0.0, 1.0);
+    vec3 sunDir = normalize(vec3(-0.46, 0.34, 0.62) + vec3(u_pointer.x * 0.10, u_pointer.y * 0.06, 0.0));
+    float ndl = dot(n, sunDir);
+    float dayMix = smoothstep(-0.18, 0.22, ndl);
+    float twilight = smoothstep(-0.32, 0.02, ndl) * (1.0 - smoothstep(0.02, 0.34, ndl));
+    float lit = smoothstep(-0.12, 0.72, ndl);
+    float fresnel = pow(1.0 - clamp(n.z, 0.0, 1.0), 2.8);
+    vec3 rim = mix(vec3(0.30, 0.58, 0.98), accent, 0.35);
 
-      float spin = t * 0.055;
-      float cs = cos(spin);
-      float sn = sin(spin);
-      vec3 spun = vec3(cs * n.x + sn * n.z, n.y, -sn * n.x + cs * n.z);
-      float lon = atan(spun.x, spun.z);
-      float lat = asin(clamp(spun.y, -1.0, 1.0));
-      vec2 sphereUv = vec2(lon * 0.86, lat * 1.24);
+    vec3 surface;
+    if (u_earth > 0.5) {
+      // Rotate the texture frame, not the lighting frame: the sphere stays
+      // round and the continents drift under a steady sun.
+      vec3 oriented = rotateY(n, t * 0.018 + 0.62);
+      oriented = rotateZ(oriented, -0.16);
+      vec2 euv = equirectUv(oriented);
+      vec2 cuv = vec2(euv.x + t * 0.00115, euv.y);
 
-      float landMass = fbm(sphereUv * 1.85 + vec2(0.0, 3.1));
-      float detail = fbm(sphereUv * 4.15 + 11.3);
-      float land = smoothstep(0.48, 0.57, landMass * 0.72 + detail * 0.34);
-      float clouds = smoothstep(0.56, 0.78, fbm(sphereUv * 2.6 + vec2(t * 0.018, 0.0) + 6.0));
+      vec3 dayTex = texture2D(u_day, euv).rgb;
+      if (u_liveMix > 0.001) {
+        vec3 liveTex = texture2D(u_liveTex, mercatorUv(oriented)).rgb;
+        dayTex = mix(dayTex, liveTex, u_liveMix);
+      }
+      // A touch of contrast and life without turning the satellite layer neon.
+      float luma = dot(dayTex, vec3(0.299, 0.587, 0.114));
+      dayTex = mix(vec3(luma), dayTex, 1.06) * 1.0;
 
-      vec3 lightDir = normalize(vec3(-0.42 + u_pointer.x * 0.25, 0.46 + u_pointer.y * 0.2, 0.78));
-      float diff = clamp(dot(n, lightDir), 0.0, 1.0);
-      float fresnel = pow(1.0 - clamp(n.z, 0.0, 1.0), 2.6);
+      float ocean = smoothstep(0.18, 0.84, texture2D(u_water, euv).r);
+      // The bundled cloud map stores coverage in alpha (its RGB is a flat
+      // white palette). Offset the shadow sample toward the sun.
+      float cloud = smoothstep(0.02, 0.52, texture2D(u_clouds, cuv).a);
+      float cloudShadow = smoothstep(0.05, 0.55, texture2D(u_clouds, cuv + vec2(0.0032, -0.0026)).a);
 
-      vec3 ocean = mix(vec3(0.014, 0.065, 0.092), vec3(0.036, 0.185, 0.215), diff);
-      vec3 terrain = mix(vec3(0.055, 0.175, 0.155), vec3(0.155, 0.355, 0.305), diff);
-      vec3 surface = mix(ocean, terrain, land);
-      surface += accent * (0.09 + 0.20 * land) * (0.25 + diff);
-      surface = mix(surface, vec3(0.72, 0.88, 0.86), clouds * 0.32 * (0.3 + diff));
+      vec3 dayLit = dayTex * (0.085 + 1.0 * lit);
+      dayLit += dayTex * vec3(0.58, 0.25, 0.07) * twilight * 0.38;
+      dayLit *= 1.0 - 0.22 * cloudShadow * (0.35 + 0.65 * lit);
 
-      float latLine = smoothstep(0.972, 1.0, abs(sin(lat * 6.0)));
-      float lonLine = smoothstep(0.972, 1.0, abs(sin(lon * 6.0)));
-      surface += accent * max(latLine, lonLine) * 0.085 * (0.4 + fresnel);
+      // Sun glint on open ocean, softened where clouds cover the water.
+      vec3 halfVec = normalize(sunDir + viewDir);
+      float nh = max(dot(n, halfVec), 0.0);
+      float glint = pow(nh, 78.0) * 1.55 + pow(nh, 11.0) * 0.10;
+      dayLit += vec3(0.86, 0.95, 1.0) * glint * ocean * (0.25 + 0.75 * dayMix) * (1.0 - cloud * 0.82);
 
-      surface *= 0.30 + 0.86 * diff;
-      surface += accent * fresnel * 0.92;
-      surface += vec3(0.55, 0.80, 0.86) * pow(1.0 - z, 4.0) * 0.20;
+      // The night hemisphere keeps a faint land silhouette and warm city lights.
+      float nightMask = 1.0 - smoothstep(-0.22, 0.14, ndl);
+      vec3 nightBase = dayTex * vec3(0.018, 0.028, 0.048);
+      vec3 nightLights = pow(texture2D(u_night, euv).rgb, vec3(0.85)) * vec3(1.38, 1.08, 0.73) * 1.85;
+      vec3 nightLit = nightBase + nightLights * nightMask;
+      surface = mix(nightLit, dayLit, dayMix);
 
-      vec3 reflected = reflect(-lightDir, n);
-      float spec = pow(clamp(reflected.z, 0.0, 1.0), 26.0);
-      surface += vec3(0.80, 0.95, 0.92) * spec * 0.34;
+      vec3 cloudCol = vec3(0.93, 0.95, 0.98) * (0.045 + 1.02 * smoothstep(-0.12, 0.55, ndl));
+      cloudCol = mix(cloudCol, cloudCol * vec3(1.0, 0.68, 0.42), twilight * 0.62);
+      surface = mix(surface, cloudCol, clamp(cloud * 0.82, 0.0, 0.92));
 
-      surface = mix(surface, surface * 1.10 + vec3(0.018, 0.026, 0.028), u_light);
-      float flatGrid = max(
-        smoothstep(0.984, 1.0, abs(sin(shapeRel.x * 28.0))),
-        smoothstep(0.984, 1.0, abs(sin(shapeRel.y * 52.0)))
-      ) * fold;
-      surface += accent * flatGrid * 0.085;
-      float mask = smoothstep(1.0, 0.992, sqrt(q2));
-      col = mix(col, surface, mask);
+      // Light mode reads like a bright desk globe instead of a dark night sky.
+      vec3 lightSurface = mix(vec3(luma), dayTex, 0.72) * vec3(0.74, 0.82, 0.84) + vec3(0.16, 0.20, 0.21);
+      surface = mix(surface, lightSurface, u_light * 0.42);
+    } else {
+      // Brief placeholder while the bundled NASA textures decode.
+      vec3 placeholder = mix(vec3(0.012, 0.034, 0.054), vec3(0.030, 0.105, 0.145), lit);
+      surface = placeholder + rim * fresnel * 0.55;
     }
-    float rim = exp(-abs(gd - radius) * 55.0);
-    col += accent * rim * 0.55 * mix(1.0, 0.42, u_light);
+
+    float rimSun = clamp(dot(normalize(n.xy + 1e-5), sun2d) * 0.5 + 0.55, 0.0, 1.15);
+    surface += rim * fresnel * (0.30 + 0.86 * rimSun) * mix(0.95, 0.55, u_light);
+
+    float mask = smoothstep(1.0, 0.992, sqrt(q2));
+    col = mix(col, surface, mask);
   }
 
-  // Sheet fold creases: a couple of soft seams and a slight dimming keep the
-  // flattened wallpaper legible behind the assistant window content.
-  float sheetMask = 1.0 - smoothstep(radius * 0.35, radius * 2.4, length(vec2(rel.x / 2.25, rel.y)));
+  // Folded assistant sheet: soft seams/dimming keep text legible over the map.
+  float sheetMask = 1.0 - smoothstep(radius * 0.35, radius * 2.6, length(vec2(rel.x / 2.35, rel.y)));
   float seams =
     smoothstep(0.013, 0.0, abs(rel.x + radius * 0.12)) +
     smoothstep(0.013, 0.0, abs(rel.x - radius * 0.16)) +
     smoothstep(0.010, 0.0, abs(rel.y)) * 0.7;
-  col += accent * fold * sheetMask * seams * 0.055;
-  col *= mix(1.0, 0.84, fold * 0.5);
+  col += accent * fold * sheetMask * seams * 0.050;
+  col *= mix(1.0, 0.78, fold * 0.55);
 
   // Gentle vignette + dithering grain so dark gradients do not band.
-  col *= 1.0 - 0.26 * dot(uv, uv) * (1.0 - 0.35 * u_light);
+  col *= 1.0 - 0.28 * dot(uv, uv) * (1.0 - 0.35 * u_light);
   float grain = (hash21(gl_FragCoord.xy + fract(t) * 7.0) - 0.5) * 0.020;
   col += grain * mix(1.0, 0.22, u_light);
 
   gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 `;
+
+const BUNDLED_ASSETS = [
+  ['day', '../textures/earth-day.jpg'],
+  ['night', '../textures/earth-night.jpg'],
+  ['clouds', '../textures/earth-clouds.png'],
+  ['water', '../textures/earth-water.jpg'],
+];
+
+const assetUrl = path => new URL(path, import.meta.url).href;
+
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.decoding = 'async';
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error(`Unable to load ${url}`));
+    image.src = url;
+  }).then(async image => {
+    try {
+      await image.decode?.();
+    } catch {
+      // `onload` already confirmed the pixels are ready in older engines.
+    }
+    return image;
+  });
+}
+
+function pixelTexture(gl, rgba) {
+  const texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA,
+    1,
+    1,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    new Uint8Array(rgba),
+  );
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  return texture;
+}
 
 const clampByte = value => Math.max(0, Math.min(255, Math.round(value)));
 
@@ -210,8 +342,12 @@ export class OrbitWallpaper extends OrbitElement {
   #program = null;
   #buffer = null;
   #uniforms = null;
+  #textures = null;
+  #anisotropy = null;
+  #maxTexture = 0;
   #raf = 0;
   #started = 0;
+  #lastFrame = 0;
   #resizeObserver = null;
   #pointer = { x: 0, y: 0 };
   #pointerTarget = { x: 0, y: 0 };
@@ -220,6 +356,17 @@ export class OrbitWallpaper extends OrbitElement {
   #foldValue = 0;
   #foldAnim = null;
   #lastFoldLabel = '';
+  #assetsReady = false;
+  #assetLoad = null;
+  #disposed = false;
+  #liveAbort = null;
+  #liveLoad = null;
+  #liveReady = false;
+  #liveBlend = 0;
+  #liveBlendTarget = 0;
+  #liveRetry = 0;
+  #liveFailures = 0;
+  #creditEl = null;
   #tick = now => {
     this.#raf = 0;
     if (!this.active || !this.#gl || document.hidden) return;
@@ -238,9 +385,13 @@ export class OrbitWallpaper extends OrbitElement {
   }
 
   onConnected() {
+    this.#disposed = false;
     this.on(document, 'visibilitychange', () => {
       if (document.hidden) this.#stop();
-      else this.#sync();
+      else {
+        this.#sync();
+        this.#retryLive();
+      }
     });
     this.on(
       window,
@@ -253,8 +404,18 @@ export class OrbitWallpaper extends OrbitElement {
       },
       { capture: true, passive: true },
     );
+    this.on(window, 'online', () => this.#retryLive());
     this.onCleanup(() => {
+      this.#disposed = true;
       this.#stop();
+      this.#liveAbort?.abort();
+      this.#liveAbort = null;
+      this.#assetLoad = null;
+      this.#liveLoad = null;
+      if (this.#liveRetry) {
+        clearTimeout(this.#liveRetry);
+        this.#liveRetry = 0;
+      }
       this.#resizeObserver?.disconnect();
       this.#resizeObserver = null;
       if (this.#gl) {
@@ -265,6 +426,16 @@ export class OrbitWallpaper extends OrbitElement {
         }
       }
       this.#gl = null;
+      this.#program = null;
+      this.#buffer = null;
+      this.#uniforms = null;
+      this.#textures = null;
+      this.#assetsReady = false;
+      this.#liveReady = false;
+      this.#liveBlend = 0;
+      this.#liveBlendTarget = 0;
+      delete this.dataset.wallpaperMode;
+      delete this.dataset.credit;
     });
   }
 
@@ -323,6 +494,13 @@ export class OrbitWallpaper extends OrbitElement {
           this.#canvas = element || null;
         })}
       ></canvas>
+      <span
+        class="wallpaper-credit"
+        aria-hidden="true"
+        ${ref(element => {
+          this.#creditEl = element || null;
+        })}
+      ></span>
     `;
   }
 
@@ -409,8 +587,40 @@ export class OrbitWallpaper extends OrbitElement {
         pointer: gl.getUniformLocation(program, 'u_pointer'),
         light: gl.getUniformLocation(program, 'u_light'),
         fold: gl.getUniformLocation(program, 'u_fold'),
+        earth: gl.getUniformLocation(program, 'u_earth'),
+        liveMix: gl.getUniformLocation(program, 'u_liveMix'),
+        day: gl.getUniformLocation(program, 'u_day'),
+        night: gl.getUniformLocation(program, 'u_night'),
+        clouds: gl.getUniformLocation(program, 'u_clouds'),
+        water: gl.getUniformLocation(program, 'u_water'),
+        liveTex: gl.getUniformLocation(program, 'u_liveTex'),
       };
+      gl.useProgram(program);
+      gl.uniform1i(this.#uniforms.day, 0);
+      gl.uniform1i(this.#uniforms.night, 1);
+      gl.uniform1i(this.#uniforms.clouds, 2);
+      gl.uniform1i(this.#uniforms.water, 3);
+      gl.uniform1i(this.#uniforms.liveTex, 4);
+
+      this.#maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048;
+      const aniso =
+        gl.getExtension('EXT_texture_filter_anisotropic') ||
+        gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic') ||
+        gl.getExtension('MOZ_EXT_texture_filter_anisotropic');
+      this.#anisotropy = aniso
+        ? { pname: aniso.TEXTURE_MAX_ANISOTROPY_EXT, max: gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT) }
+        : null;
+
+      this.#textures = {
+        day: pixelTexture(gl, [8, 17, 27, 255]),
+        night: pixelTexture(gl, [0, 0, 0, 255]),
+        clouds: pixelTexture(gl, [0, 0, 0, 0]),
+        water: pixelTexture(gl, [0, 0, 0, 255]),
+        live: pixelTexture(gl, [0, 0, 0, 255]),
+      };
+
       this.dataset.wallpaperMode = 'webgl';
+      this.dataset.live = 'bundled';
       this.#canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
         this.#stop();
@@ -422,6 +632,7 @@ export class OrbitWallpaper extends OrbitElement {
         if (this.active && !this.#raf) this.#draw(performance.now());
       });
       this.#resizeObserver.observe(this);
+      this.#loadAssets();
     } catch {
       this.#fallback();
     }
@@ -430,6 +641,163 @@ export class OrbitWallpaper extends OrbitElement {
   #fallback() {
     this.dataset.wallpaperMode = 'css';
     if (this.#canvas) this.#canvas.hidden = true;
+  }
+
+  async #loadAssets() {
+    if (this.#assetLoad) return this.#assetLoad;
+    const gl = this.#gl;
+    if (!gl) return null;
+    const load = (async () => {
+      const results = await Promise.all(
+        BUNDLED_ASSETS.map(async ([key, path]) => {
+          try {
+            return { key, image: await loadImage(assetUrl(path)) };
+          } catch (error) {
+            return { key, error };
+          }
+        }),
+      );
+      if (this.#disposed || this.#gl !== gl) return;
+      let dayReady = false;
+      for (const { key, image } of results) {
+        if (!image) continue;
+        this.#uploadImage(this.#textures?.[key], image, {
+          repeatS: true,
+          clampT: true,
+          mipmap: true,
+          anisotropy: key === 'day' ? 4 : 2,
+        });
+        if (key === 'day') dayReady = true;
+      }
+      if (!dayReady) {
+        this.#fallback();
+        return;
+      }
+      this.#assetsReady = true;
+      this.#syncCredit();
+      this.#sync();
+      // The settings preview stays on the bundled globe so opening it never
+      // fetches another tile pyramid.
+      if (!this.preview) this.#loadLiveTiles();
+    })();
+    this.#assetLoad = load;
+    return load;
+  }
+
+  #uploadImage(texture, source, { repeatS = true, clampT = true, mipmap = true, anisotropy = 1 } = {}) {
+    const gl = this.#gl;
+    if (!gl || !texture) return;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    try {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    } finally {
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    }
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, repeatS ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, clampT ? gl.CLAMP_TO_EDGE : gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmap ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    if (mipmap) gl.generateMipmap(gl.TEXTURE_2D);
+    if (mipmap && this.#anisotropy && anisotropy > 1) {
+      gl.texParameterf(
+        gl.TEXTURE_2D,
+        this.#anisotropy.pname,
+        Math.min(anisotropy, this.#anisotropy.max),
+      );
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  #syncCredit() {
+    if (!this.#assetsReady) {
+      delete this.dataset.credit;
+      if (this.#creditEl) this.#creditEl.textContent = '';
+      return;
+    }
+    if (this.#liveReady && !this.preview) {
+      this.dataset.credit = ESRI_IMAGERY_CREDIT;
+      if (this.#creditEl) this.#creditEl.textContent = ESRI_IMAGERY_ATTRIBUTION;
+      return;
+    }
+    this.dataset.credit = 'NASA Blue Marble · Black Marble';
+    if (this.#creditEl) this.#creditEl.textContent = '';
+  }
+
+  #loadLiveTiles() {
+    if (this.preview || this.#disposed || this.#liveReady || this.#liveLoad || !this.#gl) return;
+    if (typeof fetch !== 'function') {
+      this.dataset.live = 'fallback';
+      this.#syncCredit();
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.dataset.live = 'fallback';
+      this.#syncCredit();
+      return;
+    }
+    const gl = this.#gl;
+    const controller = new AbortController();
+    this.#liveAbort = controller;
+    const load = (async () => {
+      this.dataset.live = 'loading';
+      const zooms = this.#maxTexture >= 2048 ? [2, 3] : [2];
+      let shown = false;
+      for (const zoom of zooms) {
+        if (controller.signal.aborted) break;
+        try {
+          const mosaic = await loadEarthMosaic({ zoom, signal: controller.signal });
+          if (this.#disposed || this.#gl !== gl || controller.signal.aborted) return;
+          this.#uploadImage(this.#textures?.live, mosaic, {
+            repeatS: true,
+            clampT: true,
+            mipmap: true,
+            anisotropy: 4,
+          });
+          this.#liveReady = true;
+          this.#liveBlendTarget = 1;
+          this.#liveFailures = 0;
+          if (this.reducedMotion) this.#liveBlend = 1;
+          this.dataset.live = `esri-z${zoom}`;
+          this.#syncCredit();
+          this.#sync();
+          shown = true;
+        } catch (error) {
+          if (error?.name === 'AbortError' && (this.#disposed || controller.signal.aborted)) return;
+          if (!shown) break;
+        }
+      }
+      if (!shown) {
+        this.dataset.live = 'fallback';
+        this.#scheduleLiveRetry();
+      }
+    })();
+    this.#liveLoad = load;
+    load.finally(() => {
+      if (this.#liveLoad === load) this.#liveLoad = null;
+      if (this.#liveAbort === controller) this.#liveAbort = null;
+    });
+  }
+
+  #scheduleLiveRetry() {
+    if (this.#liveRetry || this.#disposed) return;
+    const delay = Math.min(20_000 * 2 ** Math.min(this.#liveFailures, 4), 300_000);
+    this.#liveFailures += 1;
+    this.#liveRetry = setTimeout(() => {
+      this.#liveRetry = 0;
+      if (this.#disposed || this.#liveReady) return;
+      this.#loadLiveTiles();
+    }, delay);
+  }
+
+  #retryLive() {
+    if (this.preview || this.#disposed || this.#liveReady) return;
+    this.#liveFailures = 0;
+    if (this.#liveRetry) {
+      clearTimeout(this.#liveRetry);
+      this.#liveRetry = 0;
+    }
+    if (!this.#liveLoad) this.#loadLiveTiles();
   }
 
   #resize() {
@@ -458,6 +826,8 @@ export class OrbitWallpaper extends OrbitElement {
     if (!gl || !canvas || !uniforms) return;
     if (!canvas.width || !canvas.height) this.#resize();
     const stamp = typeof now === 'number' ? now : performance.now();
+    const dt = this.#lastFrame ? Math.min(0.1, Math.max(0, (stamp - this.#lastFrame) / 1000)) : 0.016;
+    this.#lastFrame = stamp;
     if (this.#foldAnim) {
       const anim = this.#foldAnim;
       const progress = Math.min(1, Math.max(0, (stamp - anim.start) / anim.duration));
@@ -471,9 +841,14 @@ export class OrbitWallpaper extends OrbitElement {
     const fold = this.reducedMotion ? (this.folded ? 1 : 0) : this.#foldValue;
     if (fold !== this.#foldValue) this.#foldValue = fold;
     this.#writeFoldLabel();
+    if (this.reducedMotion) {
+      this.#liveBlend = this.#liveBlendTarget;
+    } else if (this.#liveBlend < this.#liveBlendTarget) {
+      this.#liveBlend = Math.min(this.#liveBlendTarget, this.#liveBlend + dt * 0.95);
+    }
     const time = this.reducedMotion ? 8.0 : Math.max(0, (stamp - this.#started) / 1000);
     const target = this.reducedMotion ? { x: 0, y: 0 } : this.#pointerTarget;
-    const ease = this.reducedMotion ? 1 : 0.06;
+    const ease = this.reducedMotion ? 1 : Math.min(1, dt * 3.6 || 0.06);
     this.#pointer.x += (target.x - this.#pointer.x) * ease;
     this.#pointer.y += (target.y - this.#pointer.y) * ease;
     const [r, g, b] = this.#accentVec();
@@ -485,6 +860,21 @@ export class OrbitWallpaper extends OrbitElement {
     gl.uniform2f(uniforms.pointer, this.#pointer.x, this.#pointer.y);
     gl.uniform1f(uniforms.light, this.light ? 1 : 0);
     gl.uniform1f(uniforms.fold, fold);
+    gl.uniform1f(uniforms.earth, this.#assetsReady ? 1 : 0);
+    gl.uniform1f(uniforms.liveMix, this.#liveBlend);
+
+    if (this.#textures) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.#textures.day);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.#textures.night);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.#textures.clouds);
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, this.#textures.water);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, this.#textures.live);
+    }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -495,11 +885,12 @@ export class OrbitWallpaper extends OrbitElement {
 
   #start() {
     if (!this.#gl || this.#raf || !this.active || document.hidden) return;
+    this.#started = performance.now();
+    this.#lastFrame = 0;
     if (this.reducedMotion) {
       this.#draw(performance.now());
       return;
     }
-    this.#started = performance.now();
     this.#raf = window.requestAnimationFrame(this.#tick);
   }
 

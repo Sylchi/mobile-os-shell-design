@@ -8,6 +8,7 @@ import {
   repeat,
   classMap,
   styleMap,
+  ifDefined,
 } from './lib/element.js';
 import { icon } from './lib/icon.js';
 import { apps, canonicalAppId } from './app-registry.js';
@@ -15,6 +16,13 @@ import { apiGet, apiPost } from './lib/api-client.js';
 import { getContacts, getEntities } from './lib/data-client.js';
 import { buildAnswer } from './lib/assistant.js';
 import { callEntity } from './lib/reach.js';
+import {
+  scoreMatch,
+  highlightParts,
+  inlineParts,
+  parseBlocks,
+  replyText,
+} from './lib/omnibar-text.js';
 import { systemInfo, time, wifiState, bluetoothState } from './stores/device.js';
 import {
   clearAssistantSession,
@@ -211,6 +219,23 @@ const WORD_CHAR = /[\p{L}\p{N}_'’-]/u;
 const LETTER_CHAR = /^[a-zäöüõšž]$/i;
 const CLIPBOARD_KEY = 'orbit-clipboard-history';
 const EMOJI_RECENT_KEY = 'orbit-emoji-recent';
+const THREAD_KEY = 'orbit-omnibar-thread-v1';
+const DRAFT_KEY = 'orbit-omnibar-draft-v1';
+const ASKS_KEY = 'orbit-omnibar-asks-v1';
+const COMMANDS_KEY = 'orbit-omnibar-commands-v1';
+const MAX_MESSAGES = 60;
+const MAX_ASKS = 40;
+
+function readStoredJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 export class OrbitOmnibar extends OrbitElement {
   // Every piece of view state is reactive: classes, visibility, panel mode,
@@ -240,6 +265,9 @@ export class OrbitOmnibar extends OrbitElement {
     contacts: { state: true },
     entities: { state: true },
     commandHistory: { state: true },
+    activeIndex: { state: true },
+    showJump: { state: true },
+    status: { state: true },
   };
 
   #input = null;
@@ -259,6 +287,12 @@ export class OrbitOmnibar extends OrbitElement {
   #autoOskOpen = false;
   #runId = 0;
   #streamAbort = null;
+  #pinned = true;
+  #persistTimer = null;
+  #draftTimer = null;
+  #historyCursor = -1;
+  #historyDraft = '';
+  #draftHistory = [];
 
   constructor() {
     super();
@@ -287,6 +321,9 @@ export class OrbitOmnibar extends OrbitElement {
     this.contacts = [];
     this.entities = [];
     this.commandHistory = [];
+    this.activeIndex = -1;
+    this.showJump = false;
+    this.status = '';
   }
 
   onConnected() {
@@ -311,6 +348,7 @@ export class OrbitOmnibar extends OrbitElement {
     } catch {
       this.clipboardHistory = [];
     }
+    this.#restoreLocalState();
 
     // Tap outside collapses the conversation and keyboard; the pill stays.
     this.on(document, 'pointerdown', event => {
@@ -321,10 +359,19 @@ export class OrbitOmnibar extends OrbitElement {
       this.open = false;
       this.osk = false;
       this.panel = '';
+      this.activeIndex = -1;
       this.#autoOskOpen = false;
+      this.#resetScrollPin();
     });
 
+    this.on(window, 'pagehide', () => this.#flushLocalState());
+
     this.onCleanup(() => {
+      this.#flushLocalState();
+      window.clearTimeout(this.#persistTimer);
+      window.clearTimeout(this.#draftTimer);
+      this.#persistTimer = null;
+      this.#draftTimer = null;
       this.#runId += 1;
       this.#streamAbort?.abort();
       this.#streamAbort = null;
@@ -395,6 +442,10 @@ export class OrbitOmnibar extends OrbitElement {
           event.preventDefault();
           event.stopPropagation();
           this.closeKeyPopup();
+        } else if (this.busy && this.open) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.stop();
         }
       },
       true,
@@ -432,10 +483,12 @@ export class OrbitOmnibar extends OrbitElement {
     layer.style.setProperty('--om-layer-max', `${max}px`);
   }
 
-  updated() {
-    if (this.#thread && this.open) {
-      // Follow new messages, but keep the greeting/examples at the top.
-      this.#thread.scrollTop = this.messages.length || this.busy ? this.#thread.scrollHeight : 0;
+  updated(changed) {
+    if (changed.has('messages')) this.#schedulePersistThread();
+    if (changed.has('draft')) this.#schedulePersistDraft();
+    if (this.#thread && this.open && this.#pinned) {
+      // Follow new messages while the reader is at the bottom.
+      this.#thread.scrollTop = this.#thread.scrollHeight;
     }
     this.#syncLayerBounds();
     const state = {
@@ -512,6 +565,7 @@ export class OrbitOmnibar extends OrbitElement {
     if (!this.active) return;
     this.hidden = false;
     this.open = true;
+    this.#resetScrollPin();
     const auto = this.#refreshAutoOsk();
     this.osk = auto;
     this.#autoOskOpen = auto;
@@ -531,6 +585,7 @@ export class OrbitOmnibar extends OrbitElement {
     this.#inputPress = false;
     this.hidden = false;
     this.open = true;
+    this.#resetScrollPin();
     if (this.panel) this.panel = '';
     if (this.#refreshAutoOsk()) {
       this.osk = true;
@@ -582,6 +637,7 @@ export class OrbitOmnibar extends OrbitElement {
   restore() {
     this.hidden = false;
     this.open = true;
+    this.#resetScrollPin();
     const auto = this.#refreshAutoOsk();
     this.osk = auto;
     this.#autoOskOpen = auto;
@@ -596,6 +652,7 @@ export class OrbitOmnibar extends OrbitElement {
     this.osk = false;
     this.#autoOskOpen = false;
     this.panel = '';
+    this.#resetScrollPin();
     this.closeMenu();
     this.closeKeyPopup();
     this.#clearKeyPress(false);
@@ -607,6 +664,7 @@ export class OrbitOmnibar extends OrbitElement {
     this.osk = false;
     this.#autoOskOpen = false;
     this.panel = '';
+    this.#resetScrollPin();
     this.closeMenu();
     this.closeKeyPopup();
     this.#cancelTextPress();
@@ -619,7 +677,11 @@ export class OrbitOmnibar extends OrbitElement {
     this.messages = [];
     this.busy = false;
     this.busyLabel = '';
+    this.activeIndex = -1;
+    this.#resetScrollPin();
     clearAssistantSession();
+    this.#persistThread();
+    this.#announce('Conversation cleared.');
   }
 
   #cancelAssistantRun() {
@@ -632,6 +694,168 @@ export class OrbitOmnibar extends OrbitElement {
     this.messages = this.messages.map(message =>
       message.id === id ? { ...message, ...patch } : message,
     );
+  }
+
+  /* ------------------------------------------------------- local persistence */
+
+  #restoreLocalState() {
+    const stored = readStoredJson(THREAD_KEY, []);
+    if (Array.isArray(stored) && stored.length) {
+      const messages = [];
+      let maxId = 0;
+      for (const item of stored.slice(-MAX_MESSAGES)) {
+        if (!item || typeof item !== 'object') continue;
+        if (item.role !== 'user' && item.role !== 'assistant') continue;
+        const text = String(item.text ?? '');
+        if (item.role === 'user' && !text.trim()) continue;
+        messages.push({
+          id: Math.max(0, Math.floor(Number(item.id) || 0)),
+          role: item.role,
+          title: typeof item.title === 'string' ? item.title : undefined,
+          text,
+          streaming: false,
+          bullets: Array.isArray(item.bullets) ? item.bullets.filter(Boolean) : [],
+          notice: typeof item.notice === 'string' ? item.notice : '',
+          sources: Array.isArray(item.sources) ? item.sources : [],
+        });
+      }
+      const used = new Set();
+      for (const message of messages) if (message.id) maxId = Math.max(maxId, message.id);
+      for (const message of messages) {
+        if (!message.id || used.has(message.id)) {
+          maxId += 1;
+          message.id = maxId;
+        }
+        used.add(message.id);
+      }
+      if (messages.length) {
+        this.messages = messages;
+        this.#messageId = maxId;
+      }
+    }
+
+    const draft = localStorage.getItem(DRAFT_KEY);
+    if (typeof draft === 'string' && draft) this.draft = draft;
+
+    const asks = readStoredJson(ASKS_KEY, []);
+    if (Array.isArray(asks)) {
+      this.#draftHistory = asks.filter(item => typeof item === 'string' && item.trim()).slice(0, MAX_ASKS);
+    }
+
+    const commands = readStoredJson(COMMANDS_KEY, []);
+    if (Array.isArray(commands) && commands.length) {
+      this.commandHistory = commands
+        .filter(item => item && typeof item.action === 'string' && item.action.trim())
+        .map(item => ({
+          action: item.action,
+          value: item.value ?? null,
+          at: item.at ?? '',
+          status: item.status || 'requested',
+        }))
+        .slice(0, 12);
+    }
+  }
+
+  #serializedMessages() {
+    const kept = [];
+    for (const message of this.messages.slice(-MAX_MESSAGES)) {
+      if (message.role === 'user') {
+        const text = String(message.text ?? '');
+        if (!text.trim()) continue;
+        kept.push({ id: message.id, role: 'user', text });
+        continue;
+      }
+      if (message.role !== 'assistant') continue;
+      const text = String(message.text ?? '');
+      const bullets = Array.isArray(message.bullets) ? message.bullets.filter(Boolean) : [];
+      const notice = String(message.notice || '');
+      if (!text.trim() && !bullets.length && !notice.trim()) continue;
+      kept.push({
+        id: message.id,
+        role: 'assistant',
+        title: message.title || 'OpenCode',
+        text,
+        bullets,
+        notice,
+        sources: Array.isArray(message.sources) ? message.sources : [],
+      });
+    }
+    return kept;
+  }
+
+  #persistThread() {
+    try {
+      const rows = this.#serializedMessages();
+      if (rows.length) localStorage.setItem(THREAD_KEY, JSON.stringify(rows));
+      else localStorage.removeItem(THREAD_KEY);
+    } catch {
+      // Storage full or blocked: the live thread still works.
+    }
+  }
+
+  #schedulePersistThread() {
+    if (this.#persistTimer != null) return;
+    this.#persistTimer = window.setTimeout(() => {
+      this.#persistTimer = null;
+      this.#persistThread();
+    }, 350);
+  }
+
+  #persistDraft() {
+    try {
+      if (this.draft) localStorage.setItem(DRAFT_KEY, this.draft);
+      else localStorage.removeItem(DRAFT_KEY);
+    } catch {
+      // Ignore storage failures.
+    }
+  }
+
+  #schedulePersistDraft() {
+    if (this.#draftTimer != null) return;
+    this.#draftTimer = window.setTimeout(() => {
+      this.#draftTimer = null;
+      this.#persistDraft();
+    }, 250);
+  }
+
+  #persistCommands() {
+    try {
+      localStorage.setItem(COMMANDS_KEY, JSON.stringify(this.commandHistory.slice(0, 12)));
+    } catch {
+      // Ignore storage failures.
+    }
+  }
+
+  #flushLocalState() {
+    window.clearTimeout(this.#persistTimer);
+    window.clearTimeout(this.#draftTimer);
+    this.#persistTimer = null;
+    this.#draftTimer = null;
+    this.#persistThread();
+    this.#persistDraft();
+    this.#persistCommands();
+  }
+
+  #rememberAsk(question) {
+    const clean = String(question ?? '').trim();
+    if (!clean) return;
+    this.#draftHistory = [clean, ...this.#draftHistory.filter(item => item !== clean)].slice(0, MAX_ASKS);
+    this.#historyCursor = -1;
+    this.#historyDraft = '';
+    try {
+      localStorage.setItem(ASKS_KEY, JSON.stringify(this.#draftHistory));
+    } catch {
+      // Ignore storage failures.
+    }
+  }
+
+  #announce(text) {
+    this.status = String(text ?? '');
+  }
+
+  #resetScrollPin() {
+    this.#pinned = true;
+    if (this.showJump) this.showJump = false;
   }
 
   /* --------------------------------------------- database suggestions */
@@ -655,22 +879,27 @@ export class OrbitOmnibar extends OrbitElement {
       const rows = Array.isArray(data?.commands) ? data.commands : [];
       const next = [];
       const seen = new Set();
-      for (const row of rows) {
-        const action = String(row?.request?.action ?? '').trim();
-        if (!action) continue;
-        const value = row?.request?.value ?? null;
-        const key = `${action}:${typeof value === 'string' ? value : JSON.stringify(value)}`;
-        if (seen.has(key)) continue;
+      const push = entry => {
+        if (!entry?.action) return;
+        const value = entry.value ?? null;
+        const key = `${entry.action}:${typeof value === 'string' ? value : JSON.stringify(value)}`;
+        if (seen.has(key)) return;
         seen.add(key);
-        next.push({
-          action,
-          value,
+        next.push(entry);
+      };
+      for (const row of rows) {
+        push({
+          action: String(row?.request?.action ?? '').trim(),
+          value: row?.request?.value ?? null,
           at: row?.request?.at ?? '',
           status: row?.status || 'requested',
         });
         if (next.length >= 12) break;
       }
-      this.commandHistory = next;
+      // Keep local entries the log has not caught up with (offline or pending).
+      for (const entry of this.commandHistory) push(entry);
+      this.commandHistory = next.slice(0, 12);
+      this.#persistCommands();
     } catch {
       // The local optimistic history stays visible if the log is unreachable.
     }
@@ -687,6 +916,7 @@ export class OrbitOmnibar extends OrbitElement {
         item => `${item.action}:${typeof item.value === 'string' ? item.value : JSON.stringify(item.value)}` !== key,
       ),
     ].slice(0, 12);
+    this.#persistCommands();
     apiPost('/api/commands', { action: name, value: entry.value, source: 'omnibar' })
       .then(() => this.#refreshHistory())
       .catch(() => {
@@ -704,28 +934,43 @@ export class OrbitOmnibar extends OrbitElement {
   #findApp(term) {
     const needle = String(term ?? '').trim().toLowerCase();
     if (!needle) return null;
-    const id = canonicalAppId(needle);
-    return (
-      apps.find(app => app.label.toLowerCase() === needle || app.id === id || app.id === needle) ||
-      apps.find(
-        app =>
-          app.label.toLowerCase().startsWith(needle) ||
-          app.id.startsWith(needle) ||
-          app.subtitle.toLowerCase().includes(needle),
-      ) ||
-      null
-    );
+    const canonical = canonicalAppId(needle);
+    const ranked = apps
+      .map(app => ({
+        app,
+        score: Math.max(
+          scoreMatch(app.label, needle) * 1.2,
+          scoreMatch(app.id, needle),
+          scoreMatch(app.subtitle, needle) * 0.6,
+          app.id === canonical ? 1400 : -1,
+        ),
+      }))
+      .filter(item => item.score >= 0)
+      .sort((a, b) => b.score - a.score);
+    return ranked[0]?.app ?? null;
+  }
+
+  #nearApps(term, limit = 3) {
+    const needle = String(term ?? '').trim().toLowerCase();
+    if (!needle) return [];
+    return apps
+      .map(app => ({ app, score: scoreMatch(app.label, needle) }))
+      .filter(item => item.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map(item => item.app);
   }
 
   #findEntity(target) {
     const needle = String(target ?? '').trim().toLowerCase();
     if (!needle) return null;
     const entities = this.entities ?? [];
+    const contacts = this.contacts ?? [];
     const byId = entities.find(entity => String(entity.id).toLowerCase() === needle);
     if (byId) return byId;
     const exact = entities.find(entity => String(entity.name || '').toLowerCase() === needle);
     if (exact) return exact;
-    const contact = (this.contacts ?? []).find(
+    const contact = contacts.find(
       item =>
         String(item.id).toLowerCase() === needle ||
         String(item.name || '').toLowerCase() === needle,
@@ -736,11 +981,24 @@ export class OrbitOmnibar extends OrbitElement {
       );
       if (linked) return linked;
     }
-    return (
-      entities.find(entity => String(entity.name || '').toLowerCase().startsWith(needle)) ||
-      entities.find(entity => String(entity.name || '').toLowerCase().includes(needle)) ||
-      null
-    );
+    const candidates = [];
+    for (const entity of entities) {
+      const score = scoreMatch(entity.name, needle);
+      if (score >= 0) candidates.push({ entity, score });
+    }
+    for (const item of contacts) {
+      const hay = [item.name, ...(item.phones ?? []), ...(item.emails ?? [])]
+        .filter(Boolean)
+        .join(' ');
+      const score = Math.max(scoreMatch(item.name, needle), scoreMatch(hay, needle) * 0.6);
+      if (score < 0) continue;
+      const linked = entities.find(
+        entity => entity.contactId === item.id || (item.entityId && entity.id === item.entityId),
+      );
+      if (linked) candidates.push({ entity: linked, score });
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates[0]?.entity ?? null;
   }
 
   #entityName(value) {
@@ -754,9 +1012,14 @@ export class OrbitOmnibar extends OrbitElement {
     const out = [];
     const seenEntities = new Set();
     const contacts = this.contacts ?? [];
+    const rank = (name, extra = '') => {
+      if (!needle) return 1;
+      return Math.max(scoreMatch(name, needle), extra ? scoreMatch(extra, needle) * 0.6 : -1);
+    };
     for (const entity of this.entities ?? []) {
       const name = String(entity.name || '').trim() || 'Unnamed';
-      if (needle && !name.toLowerCase().includes(needle)) continue;
+      const score = rank(name, entity.id);
+      if (score < 0) continue;
       const contact = contacts.find(
         item => item.id === entity.contactId || item.entityId === entity.id,
       );
@@ -765,11 +1028,14 @@ export class OrbitOmnibar extends OrbitElement {
         ? `${endpoints} endpoint${endpoints === 1 ? '' : 's'}`
         : 'No Orbit card yet · Open People';
       out.push({
-        key: `entity:${entity.id}`,
-        entity,
-        name,
-        detail: [contact?.phones?.[0] || contact?.detail, reach].filter(Boolean).join(' · '),
-        callable: endpoints > 0,
+        score,
+        candidate: {
+          key: `entity:${entity.id}`,
+          entity,
+          name,
+          detail: [contact?.phones?.[0] || contact?.detail, reach].filter(Boolean).join(' · '),
+          callable: endpoints > 0,
+        },
       });
       seenEntities.add(String(entity.id));
     }
@@ -777,9 +1043,9 @@ export class OrbitOmnibar extends OrbitElement {
       const name = String(contact.name || '').trim() || 'Unnamed contact';
       const hay = [name, ...(contact.phones ?? []), ...(contact.emails ?? [])]
         .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      if (needle && !hay.includes(needle)) continue;
+        .join(' ');
+      const score = rank(name, hay);
+      if (score < 0) continue;
       const linked = (this.entities ?? []).find(
         entity => entity.contactId === contact.id || (contact.entityId && entity.id === contact.entityId),
       );
@@ -787,32 +1053,40 @@ export class OrbitOmnibar extends OrbitElement {
       if (linked) {
         const endpoints = linked.endpoints?.length ?? 0;
         out.push({
-          key: `entity:${linked.id}`,
-          entity: linked,
-          name: linked.name || name,
-          detail: [
-            contact.phones?.[0] || contact.detail,
-            endpoints
-              ? `${endpoints} endpoint${endpoints === 1 ? '' : 's'}`
-              : 'No Orbit card yet · Open People',
-          ]
-            .filter(Boolean)
-            .join(' · '),
-          callable: endpoints > 0,
+          score,
+          candidate: {
+            key: `entity:${linked.id}`,
+            entity: linked,
+            name: linked.name || name,
+            detail: [
+              contact.phones?.[0] || contact.detail,
+              endpoints
+                ? `${endpoints} endpoint${endpoints === 1 ? '' : 's'}`
+                : 'No Orbit card yet · Open People',
+            ]
+              .filter(Boolean)
+              .join(' · '),
+            callable: endpoints > 0,
+          },
         });
         seenEntities.add(String(linked.id));
         continue;
       }
       out.push({
-        key: `contact:${contact.id}`,
-        contact,
-        name,
-        detail: [contact.phones?.[0] || contact.detail, 'Open People'].filter(Boolean).join(' · '),
-        callable: false,
+        score,
+        candidate: {
+          key: `contact:${contact.id}`,
+          contact,
+          name,
+          detail: [contact.phones?.[0] || contact.detail, 'Open People'].filter(Boolean).join(' · '),
+          callable: false,
+        },
       });
-      if (out.length >= 8) break;
     }
-    return out.slice(0, 6);
+    return out
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6)
+      .map(item => item.candidate);
   }
 
   #callSuggestion(candidate) {
@@ -922,6 +1196,7 @@ export class OrbitOmnibar extends OrbitElement {
     this.osk = false;
     this.panel = '';
     this.#autoOskOpen = false;
+    this.#resetScrollPin();
     this.closeMenu();
     this.closeKeyPopup();
     this.#clearKeyPress(false);
@@ -934,6 +1209,9 @@ export class OrbitOmnibar extends OrbitElement {
     if (!message) return;
     this.hidden = false;
     this.open = true;
+    this.#resetScrollPin();
+    this.activeIndex = -1;
+    this.#announce(message);
     this.messages = [
       ...this.messages,
       {
@@ -1493,6 +1771,8 @@ export class OrbitOmnibar extends OrbitElement {
     this.osk = false;
     this.panel = '';
     this.draft = '';
+    this.activeIndex = -1;
+    this.#resetScrollPin();
     this.closeMenu();
     this.closeKeyPopup();
     this.#clearKeyPress(false);
@@ -1502,20 +1782,82 @@ export class OrbitOmnibar extends OrbitElement {
   async submit() {
     const question = this.draft.trim();
     if (!question || this.busy) return;
+    this.activeIndex = -1;
 
     if (await this.#tryCommand(question)) return;
+    await this.#ask(question);
+  }
 
+  /** Re-run the question behind an assistant message. */
+  async retryMessage(id) {
+    if (this.busy) return;
+    const index = this.messages.findIndex(message => message.id === id);
+    if (index < 0) return;
+    const question = [...this.messages.slice(0, index)]
+      .reverse()
+      .find(message => message.role === 'user' && String(message.text || '').trim())?.text;
+    if (!question) return;
+    this.messages = this.messages.slice(0, index);
+    this.open = true;
+    this.hidden = false;
+    this.#resetScrollPin();
+    await this.#ask(question, { log: false });
+  }
+
+  /** Cancel the in-flight reply, keeping whatever text already streamed in. */
+  stop() {
+    if (!this.busy) return;
+    this.#cancelAssistantRun();
+    this.busy = false;
+    this.busyLabel = '';
+    const target = [...this.messages]
+      .reverse()
+      .find(message => message.role === 'assistant' && message.streaming);
+    if (target) {
+      const partial = String(target.text || '').trim();
+      this.#patchMessage(target.id, {
+        streaming: false,
+        text: partial ? target.text : 'Stopped before a reply arrived.',
+        notice: partial ? 'Stopped — showing the partial reply.' : '',
+      });
+    }
+    this.#announce('Reply stopped.');
+    this.requestUpdate();
+  }
+
+  copyThread() {
+    const lines = this.#serializedMessages().map(message => {
+      if (message.role === 'user') return `You: ${message.text}`;
+      const body = replyText(message);
+      return `${message.title || 'Orbit'}: ${body}${message.notice ? `\n(${message.notice})` : ''}`;
+    });
+    if (!lines.length) return;
+    void this.writeClipboard(lines.join('\n\n'));
+  }
+
+  #runSuggestion(item) {
+    this.activeIndex = -1;
+    this.closeMenu();
+    this.closeKeyPopup();
+    item.action();
+  }
+
+  async #ask(question, { log = true } = {}) {
     this.draft = '';
+    this.activeIndex = -1;
     this.osk = false;
     this.open = true;
     this.hidden = false;
     this.panel = '';
+    this.#resetScrollPin();
     this.closeMenu();
     this.closeKeyPopup();
-    this.#logCommand('ask', question);
+    if (log) this.#logCommand('ask', question);
+    this.#rememberAsk(question);
     this.messages = [...this.messages, { id: (this.#messageId += 1), role: 'user', text: question }];
     this.busy = true;
     this.busyLabel = 'Asking OpenCode…';
+    this.#announce('Asking OpenCode.');
     window.requestAnimationFrame(() => this.#focusInput());
 
     const assistantId = (this.#messageId += 1);
@@ -1554,7 +1896,10 @@ export class OrbitOmnibar extends OrbitElement {
             const state = data?.state;
             if (state === 'thinking') this.busyLabel = 'OpenCode is thinking…';
             else if (state === 'streaming') this.busyLabel = 'Streaming reply…';
-            else if (state === 'waiting') this.busyLabel = 'Waiting for approval…';
+            else if (state === 'waiting') {
+              this.busyLabel = 'Waiting for approval…';
+              this.#announce('Waiting for approval.');
+            }
             this.requestUpdate();
           } else if (type === 'delta' && data?.text) {
             streamedText += data.text;
@@ -1595,6 +1940,7 @@ export class OrbitOmnibar extends OrbitElement {
           ? fallbackAnswer?.sources || [{ label: 'Assistant', detail: 'local fallback' }]
           : [{ label: 'OpenCode', detail: 'opencode serve' }],
       });
+      this.#announce(isFallback ? 'Local fallback reply ready.' : 'Reply ready.');
     } catch (error) {
       if (controller.signal.aborted || error?.name === 'AbortError' || runId !== this.#runId) {
         return;
@@ -1622,6 +1968,7 @@ export class OrbitOmnibar extends OrbitElement {
         sources: answer?.sources || [{ label: 'Assistant', detail: 'local fallback' }],
         streaming: false,
       });
+      this.#announce('OpenCode unavailable — showing a local fallback.');
     } finally {
       if (runId === this.#runId) {
         this.busy = false;

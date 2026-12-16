@@ -56,10 +56,14 @@ const CORE_REL = [
   'cursors/not-allowed.png',
   'client/main.js',
   'client/os-shell.js',
+  'textures/earth-day.jpg',
+  'textures/earth-night.jpg',
+  'textures/earth-clouds.png',
+  'textures/earth-water.jpg',
 ];
 
 const SHELL_FILES = new Set(CORE_REL);
-const SHELL_PREFIXES = ['client/', 'vendor/', 'media/', 'wallpapers/', 'cursors/'];
+const SHELL_PREFIXES = ['client/', 'textures/', 'vendor/', 'media/', 'wallpapers/', 'cursors/'];
 
 function isShellAsset(pathname) {
   const rel = relativePath(pathname);
