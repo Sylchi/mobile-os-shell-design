@@ -1,0 +1,19 @@
+# dependencies
+/node_modules
+
+# large local ingestion artifacts
+/ingest/exports/
+/ingest/*.log
+
+# logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# pinned runtime blobs (fetch with `npm run quickjs:fetch`)
+/.cache/quickjs/
+
+# env files
+.env*

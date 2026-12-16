@@ -1,0 +1,27 @@
+{
+  "name": "os-shell",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bin/msr server/server.mjs",
+    "test": "node test/run.mjs",
+    "test:msr": "bin/msr test/run.mjs",
+    "check": "node --check server/server.mjs && node --check server/routes/web.mjs && node --check lib/web-lambdas.js && node --check lib/wiki-terms.js && node --check lib/varint.js && node --check lib/wiki-lambdas.js && node --check lib/lambda-seed.js && node --check lib/builtin-lambdas.js && node --check ingest/wiki-index.js && node --check ingest/wiki-invariants.js && node --check lib/wiki-sets.js && node --check lib/wiki-invariants.js && node --check lib/events.mjs && node --check lib/mongo.server.js && node --check lib/code.server.js && node --check lib/lambda-eval.js && node --check lib/test-eval.js && node --check lib/test-runs.server.js && node --check lib/drive-blobs.server.js && node --check server/routes/data.mjs && node --check server/routes/code.mjs && node --check server/routes/tests.mjs && node --check server/routes/fs.mjs && node --check ingest/google-drive.js && node --check ingest/ipv4-ingest.js && node --check client/apps/files.js && node --check client/apps/functions.js && node --check test/harness.mjs && node --check test/run-file.mjs && node --check test/run.mjs && node --check scripts/migrate-drive-blobs.mjs",
+    "icons:import": "node scripts/import-icons.mjs",
+    "drive:migrate": "node scripts/migrate-drive-blobs.mjs",
+    "jobs:plan": "for f in deploy/jobs/*.nomad.hcl; do nomad job plan \"$f\"; done",
+    "jobs:run": "for f in deploy/jobs/*.nomad.hcl; do case \"$f\" in *world-*) continue;; esac; nomad job run -detach \"$f\"; done",
+    "jobs:run:all": "for f in deploy/jobs/*.nomad.hcl; do nomad job run -detach \"$f\"; done",
+    "jobs:status": "nomad job status",
+    "jobs:stop": "for f in deploy/jobs/*.nomad.hcl; do nomad job stop \"$(basename \"$f\" .nomad.hcl)\"; done",
+    "postinstall": "node scripts/patch-mongodb.mjs"
+  },
+  "dependencies": {
+    "mongodb": "^7.10.0"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.9",
+    "nanostores": "^1.5.5"
+  }
+}

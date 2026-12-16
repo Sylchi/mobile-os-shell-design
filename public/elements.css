@@ -1,0 +1,437 @@
+/*
+ * Host rules for the custom elements. Lit renders light DOM, so the elements
+ * themselves must not add a box: `display: contents` lets their children join
+ * the layout of the surrounding shell exactly as the old components did.
+ */
+orbit-os,
+orbit-app-phone,
+orbit-app-contacts,
+orbit-app-accounts,
+orbit-app-calendar,
+orbit-app-photos,
+orbit-app-files,
+orbit-app-messages,
+orbit-app-mail,
+orbit-app-browser,
+orbit-app-vault,
+orbit-app-runtime,
+orbit-app-camera,
+orbit-app-containers,
+orbit-app-music,
+orbit-app-settings,
+orbit-app-clock,
+orbit-app-calculator {
+  display: contents;
+}
+
+/* ------------------------------------------------------------- lock screen */
+
+.lock-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.lock-key-button {
+  width: 54px;
+  height: 54px;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: #ffffff1a;
+  border: 1px solid #ffffff40;
+  border-radius: 19px;
+  backdrop-filter: blur(14px);
+  transition: transform 0.2s, background 0.2s;
+}
+
+.lock-key-button:active,
+.lock-key-button.fingerprint-reading {
+  background: #73b9a238;
+  transform: scale(0.94);
+}
+
+.lock-error {
+  max-width: 260px;
+  color: #f0b4b8;
+  font-size: 10.5px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+/* ----------------------------------------------- privacy & security panel */
+
+.security-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.security-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--subtle);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.security-card {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+
+.security-card p {
+  margin: 0;
+  color: var(--subtle);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.security-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.security-actions button,
+.security-card > button {
+  padding: 8px 12px;
+  color: #eafff7;
+  background: #ffffff0d;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  font-size: 11.5px;
+}
+
+.security-actions button.primary {
+  color: #07110e;
+  background: var(--accent);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.security-actions button:disabled {
+  opacity: 0.45;
+}
+
+.security-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.security-row:first-of-type {
+  border-top: 0;
+}
+
+.security-row small {
+  display: block;
+  margin-top: 2px;
+  color: var(--subtle);
+  font-size: 10.5px;
+}
+
+.security-row button {
+  flex-shrink: 0;
+  padding: 6px 10px;
+  color: #ffb4b8;
+  background: #db70781a;
+  border: 1px solid #db707855;
+  border-radius: 9px;
+  font-size: 10.5px;
+}
+
+.security-badge {
+  flex-shrink: 0;
+  padding: 4px 9px;
+  color: var(--accent);
+  background: #73b9a21f;
+  border: 1px solid #73b9a255;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.security-badge.off {
+  color: var(--subtle);
+  background: #ffffff08;
+  border-color: var(--line);
+}
+
+.security-note {
+  margin: 0;
+  color: var(--subtle);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.security-empty {
+  color: var(--subtle);
+  font-size: 11.5px;
+}
+
+.security-log {
+  max-height: 140px;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  color: #cfe6df;
+  background: #050708;
+  border-radius: 10px;
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+/* ------------------------------------------------------- lambda editor */
+
+.code-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--subtle);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.code-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.code-input,
+.code-editor {
+  width: 100%;
+  padding: 9px 11px;
+  color: #eafff7;
+  background: #06090a;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.code-editor {
+  min-height: 220px;
+  resize: vertical;
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  tab-size: 2;
+}
+
+.code-body {
+  min-height: 78px;
+}
+
+.code-input:focus,
+.code-editor:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.code-output {
+  max-height: 220px;
+}
+
+.code-error {
+  color: #f0b4b8;
+}
+
+/* --------------------------------------------------- files: previews */
+
+.workspace-toggle {
+  display: inline-flex;
+  padding: 3px;
+  background: #ffffff0f;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
+
+.workspace-toggle button {
+  padding: 5px 9px;
+  color: var(--subtle);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.workspace-toggle button.active {
+  color: #07110e;
+  background: var(--accent);
+}
+
+.file-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.file-actions .contact-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  background: #ffffff0d;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 11px;
+}
+
+.file-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  color: var(--subtle);
+  font-size: 10px;
+}
+
+.file-preview-image,
+.file-preview-media {
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  background: #050708;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.file-preview-frame {
+  width: 100%;
+  height: 460px;
+  background: #050708;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.file-preview-text {
+  max-height: 440px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.file-preview-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 18px;
+  color: var(--subtle);
+  background: #ffffff08;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+}
+
+.file-preview-empty b {
+  color: #f5f7f7;
+  font-size: 13px;
+}
+
+.file-preview-empty small {
+  max-width: 340px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.file-stored {
+  color: var(--accent);
+}
+
+/* -------------------------------------------------- files: workspace */
+
+.workspace-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.workspace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.workspace-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  color: #dbe4e2;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+  font-family: ui-monospace, monospace;
+  font-size: 10.5px;
+}
+
+.workspace-row:hover {
+  background: #ffffff0a;
+}
+
+.workspace-row.active {
+  color: #07110e;
+  background: var(--accent);
+}
+
+.workspace-row small {
+  margin-left: auto;
+  opacity: 0.7;
+  font-size: 9px;
+}
+
+.workspace-create {
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.file-editor {
+  min-height: 320px;
+}
+
+.test-summary {
+  padding-top: 2px;
+}
+
+.test-check {
+  padding: 2px 0;
+  font-size: 11px;
+}
+
+.test-check small {
+  display: block;
+  margin-top: 2px;
+}
