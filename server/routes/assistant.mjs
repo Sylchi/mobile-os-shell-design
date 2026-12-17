@@ -63,8 +63,9 @@ export async function handleAssistant(req, res, url) {
 }
 
 /**
- * SSE bridge used by the omnibar. Deltas are relayed live from `opencode serve`
- * so the omnibar can reveal text inline as it is generated.
+ * SSE bridge used by the omnibar. Deltas and timeline updates (reasoning, tool
+ * calls and text segments) are relayed live from `opencode serve` so the
+ * omnibar can show the agent's work incrementally as it happens.
  */
 export async function handleAssistantStream(req, res) {
   if (!wantMethod(req, res, 'POST')) return;
@@ -127,6 +128,9 @@ export async function handleAssistantStream(req, res) {
       onDelta(delta) {
         streamedAny = true;
         send('delta', { text: delta });
+      },
+      onTimeline(update) {
+        send('timeline', update);
       },
       onDone(done) {
         send('done', {

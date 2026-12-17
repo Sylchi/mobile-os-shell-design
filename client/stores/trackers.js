@@ -1,6 +1,180 @@
 import { mongoAtom } from '../lib/store.js';
 
 /**
+ * Current repository state seeded into the built-in Issues and Progress apps.
+ * Entries mirror the work tracked in this repo; user edits still persist
+ * through the atoms below, and an explicitly stored empty/mutated list always
+ * wins over these defaults.
+ */
+const SEEDED_AT = '2026-12-17T00:00:00.000Z';
+
+const seedIssue = ({ id, title, detail, priority = 'normal', status = 'open' }) => ({
+  id,
+  title,
+  detail,
+  priority,
+  status,
+  createdAt: SEEDED_AT,
+  updatedAt: SEEDED_AT,
+});
+
+const DEFAULT_ISSUES = [
+  seedIssue({
+    id: 'issue-manual-browser-check',
+    title: 'Manual desktop/mobile browser check pending',
+    detail:
+      'Headless checks at desktop, mobile and landscape sizes cover widget lists, the Save toolbar and live timeline rendering; an interactive touch/visual pass on hardware remains pending.',
+  }),
+  seedIssue({
+    id: 'issue-conversation-actions-discoverability',
+    title: 'Confirm conversation actions are discoverable on touch',
+    detail:
+      'Removing the thread header moved Copy conversation and Clear conversation into the omnibar input context/long-press menu; confirm this is easy enough to find on touch.',
+  }),
+  seedIssue({
+    id: 'issue-mongo-when-stopped',
+    title: 'MongoDB-backed state unavailable when mongod is stopped',
+    detail:
+      'GET /api/state returns 503 while the local replica set is down (observed 2026-12-17). Static/IndexedDB mode is unaffected; the full test suite needs replica set rs0 on 127.0.0.1:27017.',
+  }),
+  seedIssue({
+    id: 'issue-reply-timeout',
+    title: 'Assistant replies timed out after five minutes',
+    detail:
+      'Replaced the fixed timeout with opt-in inactivity timeout ORBIT_OPENCODE_TIMEOUT_MS (disabled by default), reset by SSE activity; Stop/Esc aborts immediately.',
+    priority: 'high',
+    status: 'done',
+  }),
+  seedIssue({
+    id: 'issue-timeline-streaming',
+    title: 'Reasoning and tool work hidden until final text',
+    detail:
+      'Relay OpenCode reasoning, tool and text events as timeline SSE frames and render them live and incrementally in the omnibar, including persisted/restored timeline entries.',
+    priority: 'high',
+    status: 'done',
+  }),
+  seedIssue({
+    id: 'issue-width-mismatch',
+    title: 'Output narrower than omnibar / bar widened when open',
+    detail:
+      'Unified the bar, thread and suggestion-stage widths with --om-width and removed the open-state bar width expansion.',
+    status: 'done',
+  }),
+  seedIssue({
+    id: 'issue-tint-opacity',
+    title: 'Omnibar tint opacity not adjustable',
+    detail:
+      'Added persisted omnibar-opacity state (0-80%, default 20%) with a range control in Settings -> Wallpaper & style.',
+    status: 'done',
+  }),
+  seedIssue({
+    id: 'issue-thread-header',
+    title: 'Thread header clutter and hard top edge',
+    detail:
+      'Removed the conversation header, moved copy/clear conversation into the input context menu, and faded the top of the thread to transparent.',
+    status: 'done',
+  }),
+  seedIssue({
+    id: 'issue-render-leftovers',
+    title: 'Unused thread render leftovers',
+    detail: 'Removed the unused #streamTokens list and dead renderSuggestions helper.',
+    priority: 'low',
+    status: 'done',
+  }),
+  seedIssue({
+    id: 'issue-dead-header-css',
+    title: 'Dead header CSS after removing the thread header',
+    detail: 'Removed unused .om-thread-head, .om-thread-tool and .om-kicker rules.',
+    priority: 'low',
+    status: 'done',
+  }),
+  seedIssue({
+    id: 'issue-markdown-checklists',
+    title: 'Assistant-authored checklists were markdown-only',
+    detail:
+      'Removed the mistaken PROGRESS.md/ISSUES.md files and seeded the built-in Issues and Progress tracker lists so status lives in the shell.',
+    status: 'done',
+  }),
+  seedIssue({
+    id: 'issue-tracker-widget-lists',
+    title: 'Home tracker widgets showed only summary counts',
+    detail:
+      'Both widgets now list issue titles with status/priority and goal titles with current/target progress in scrollable lists; the header and each row open the full Issues/Progress app. The home stage fades while an omnibar conversation is open so reply text stays readable.',
+    status: 'done',
+  }),
+  seedIssue({
+    id: 'issue-float-save-action',
+    title: 'Floating widgets had no explicit save action',
+    detail:
+      'Drags, resizes and zooms already autosave through the floating-layout atom; the floating toolbar now also has a Save button that commits the position and confirms with Saved.',
+    status: 'done',
+  }),
+  seedIssue({
+    id: 'issue-earth-brightness-controls',
+    title: 'Bright Earth wallpaper and no way to interact with the planet',
+    detail:
+      'Globe brightness now defaults to 55% (adjustable 20-100%) and dims further while a conversation is open. Drag rotates, wheel/pinch zooms, and home controls pause spin, zoom and reset the view; preferences persist in earth-brightness, earth-spin and earth-view.',
+    priority: 'high',
+    status: 'done',
+  }),
+];
+
+const seedGoal = ({ id, title, current, target, unit = 'tasks' }) => ({
+  id,
+  title,
+  unit,
+  current,
+  target,
+  createdAt: SEEDED_AT,
+  updatedAt: SEEDED_AT,
+});
+
+const DEFAULT_PROGRESS_GOALS = [
+  seedGoal({
+    id: 'goal-omnibar-interaction',
+    title: 'Omnibar interaction and persistence',
+    current: 7,
+    target: 7,
+  }),
+  seedGoal({
+    id: 'goal-omnibar-appearance',
+    title: 'Omnibar appearance and layout',
+    current: 5,
+    target: 5,
+  }),
+  seedGoal({
+    id: 'goal-assistant-reliability',
+    title: 'Assistant reply reliability and live timeline',
+    current: 5,
+    target: 5,
+  }),
+  seedGoal({
+    id: 'goal-verification',
+    title: 'Tests and verification',
+    current: 4,
+    target: 5,
+  }),
+  seedGoal({
+    id: 'goal-tracker-visibility',
+    title: 'In-shell issue and progress visibility',
+    current: 3,
+    target: 3,
+  }),
+  seedGoal({
+    id: 'goal-floating-components',
+    title: 'Floating component placement and saving',
+    current: 3,
+    target: 3,
+  }),
+  seedGoal({
+    id: 'goal-planet-interaction',
+    title: 'Globe readability and planet interaction',
+    current: 4,
+    target: 4,
+  }),
+];
+
+/**
  * Durable issue and goal trackers.
  *
  * Both lists are `mongoAtom` state values, so every change lands in the
@@ -8,8 +182,8 @@ import { mongoAtom } from '../lib/store.js';
  * (the browser database in static mode, MongoDB in bridge mode). The UI reads
  * the same atoms, and the Storage explorer can inspect the stored records.
  */
-export const issues = mongoAtom('issues', []);
-export const progressGoals = mongoAtom('progress-goals', []);
+export const issues = mongoAtom('issues', DEFAULT_ISSUES.map(item => ({ ...item })));
+export const progressGoals = mongoAtom('progress-goals', DEFAULT_PROGRESS_GOALS.map(item => ({ ...item })));
 
 export const ISSUE_STATUSES = ['open', 'doing', 'blocked', 'done'];
 export const ISSUE_PRIORITIES = ['low', 'normal', 'high'];

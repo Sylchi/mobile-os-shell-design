@@ -7,17 +7,32 @@ import './globe-wallpaper.js';
 import {
   accent,
   allowNotifications,
+  earthBrightness,
+  earthSpin,
+  earthView,
   floatingLayout,
   hiddenHomeApps,
   homeWidget,
+  omnibarOpacity,
   reduceMotion,
+  resetEarthView,
+  setEarthSpin,
+  setEarthView,
   setToggleValue,
   showHomeLabels,
   showLockNotifications,
   themeLight,
   toggles,
   toggleQuick,
+  zoomEarth,
 } from './stores/settings.js';
+import {
+  EARTH_ZOOM_MAX,
+  EARTH_ZOOM_MIN,
+  EARTH_ZOOM_STEP,
+  isDefaultEarthView,
+  normalizeEarthView,
+} from './lib/planet-view.js';
 import {
   applyBrightness,
   applyVolume,
@@ -55,7 +70,7 @@ import {
 } from './lib/auth.js';
 import { localMirror } from './lib/store.js';
 import { issues, progressGoals } from './stores/trackers.js';
-import { goalProgress, issueProgress } from './lib/progress.js';
+import { goalPercent, goalProgress, issueProgress } from './lib/progress.js';
 import { readCachedState } from './lib/local-db.js';
 import { getOsStateRecord } from './lib/data-client.js';
 
@@ -71,6 +86,16 @@ const FLOAT_MIN_SCALE = 0.45;
 const FLOAT_MAX_SCALE = 2.6;
 const FLOAT_HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const clampNumber = (value, min, max) => Math.max(min, Math.min(max, value));
+
+const ISSUE_STATUS_META = {
+  open: { label: 'Open', icon: 'circle-minus' },
+  doing: { label: 'In progress', icon: 'activity' },
+  blocked: { label: 'Blocked', icon: 'alert-triangle' },
+  done: { label: 'Done', icon: 'circle-check' },
+};
+const ISSUE_STATUS_ORDER = { open: 0, doing: 1, blocked: 2, done: 3 };
+const ISSUE_PRIORITY_ORDER = { high: 0, normal: 1, low: 2 };
+const issueStatusOf = item => (ISSUE_STATUS_META[item?.status] ? item.status : 'open');
 
 export class OsShell extends OrbitElement {
   activeApp = null;
@@ -119,6 +144,8 @@ export class OsShell extends OrbitElement {
   #floatZ = 20;
   #floatJust = '';
   #floatJustTimer = null;
+  #floatSaved = '';
+  #floatSavedTimer = null;
   #suppressNextClick = false;
   #savingFloat = false;
 
@@ -126,7 +153,11 @@ export class OsShell extends OrbitElement {
     startDeviceRuntime();
     for (const store of [
       accent,
+      omnibarOpacity,
       themeLight,
+      earthBrightness,
+      earthSpin,
+      earthView,
       homeWidget,
       hiddenHomeApps,
       toggles,
@@ -192,6 +223,7 @@ export class OsShell extends OrbitElement {
       if (this.#longPress) window.clearTimeout(this.#longPress);
       if (this.#biometricTimer) window.clearTimeout(this.#biometricTimer);
       if (this.#floatJustTimer) window.clearTimeout(this.#floatJustTimer);
+      if (this.#floatSavedTimer) window.clearTimeout(this.#floatSavedTimer);
       this.cancelFloatHold();
       this.removeFloatListeners();
     });
@@ -565,6 +597,23 @@ export class OsShell extends OrbitElement {
     } finally {
       this.#savingFloat = false;
     }
+  }
+
+  /** Explicit toolbar save with brief "Saved" confirmation; drags already autosave. */
+  saveFloatPosition(id) {
+    if (!this.floating[id]) return;
+    this.focusFloating(id);
+    this.saveFloatingLayout();
+    this.#floatSaved = id;
+    window.clearTimeout(this.#floatSavedTimer);
+    this.#floatSavedTimer = window.setTimeout(() => {
+      this.#floatSavedTimer = null;
+      if (this.#floatSaved === id) {
+        this.#floatSaved = '';
+        this.requestUpdate();
+      }
+    }, 1400);
+    this.requestUpdate();
   }
 
   shellBounds() {
@@ -1087,6 +1136,15 @@ export class OsShell extends OrbitElement {
             @click=${() => this.zoomFloat(entry.id, 1.1)}
           >${icon('plus', 13)}</button>
           <span class="float-toolbar-divider" aria-hidden="true"></span>
+          <button
+            type="button"
+            data-float-action="save"
+            class=${`float-save ${this.#floatSaved === entry.id ? 'saved' : ''}`.trim()}
+            aria-label=${this.#floatSaved === entry.id ? 'Position saved' : 'Save position'}
+            @click=${() => this.saveFloatPosition(entry.id)}
+          >
+            ${icon(this.#floatSaved === entry.id ? 'check' : 'device-floppy', 13)}<span>${this.#floatSaved === entry.id ? 'Saved' : 'Save'}</span>
+          </button>
           <button
             type="button"
             data-float-action="dock"
@@ -1763,10 +1821,36 @@ export class OsShell extends OrbitElement {
       `${base} ${this.floating[id] ? 'is-floating-source' : ''} ${this.floatArming === id ? 'is-arming' : ''}`
         .replace(/\s+/g, ' ')
         .trim();
-    const issueSummary = issueProgress(issues.get());
-    const goalSummary = goalProgress(progressGoals.get());
+    const issueList = (Array.isArray(issues.get()) ? issues.get() : []).filter(
+      item => item && typeof item === 'object',
+    );
+    const goalList = (Array.isArray(progressGoals.get()) ? progressGoals.get() : []).filter(
+      item => item && typeof item === 'object',
+    );
+    const issueSummary = issueProgress(issueList);
+    const goalSummary = goalProgress(goalList);
+    const sortedIssues = issueList
+      .map((item, index) => ({ item, index }))
+      .sort(
+        (left, right) =>
+          ISSUE_STATUS_ORDER[issueStatusOf(left.item)] - ISSUE_STATUS_ORDER[issueStatusOf(right.item)] ||
+          (ISSUE_PRIORITY_ORDER[left.item.priority] ?? 1) - (ISSUE_PRIORITY_ORDER[right.item.priority] ?? 1) ||
+          left.index - right.index,
+      )
+      .map(row => row.item);
     const formatGoalTotal = value =>
       Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
+    const goalTotal = goal => {
+      const target = Math.max(0, Number(goal.target) || 0);
+      const current = Math.max(0, Math.min(target, Number(goal.current) || 0));
+      return `${formatGoalTotal(current)} / ${formatGoalTotal(target)}${goal.unit ? ` ${goal.unit}` : ''}`;
+    };
+    const planet = normalizeEarthView(earthView.get());
+    const planetSpinning = Boolean(earthSpin.get());
+    const planetHeld = Boolean(reduceMotion.get());
+    const planetZoomOut = planet.zoom <= EARTH_ZOOM_MIN + 0.001;
+    const planetZoomIn = planet.zoom >= EARTH_ZOOM_MAX - 0.001;
+    const planetDefault = isDefaultEarthView(planet);
     return html`
       <div class="home-screen home-stage">
         <div class="home-topline">
@@ -1799,30 +1883,90 @@ export class OsShell extends OrbitElement {
           data-float-label="Clock"
         ><span>${time.get()}</span><small>${dateLabel.get()}</small></div>
         <div class="home-trackers" aria-label="Issue and progress trackers">
-          <button class="home-tracker-card" data-tracker="issues" @click=${() => this.launch('issues')}>
-            <span class="home-tracker-head">
+          <section class="home-tracker-card" data-tracker="issues" aria-label="Issues">
+            <button
+              type="button"
+              class="home-tracker-head home-tracker-launch"
+              aria-label="Open Issues app"
+              @click=${() => this.launch('issues')}
+            >
               <span class="home-tracker-icon">${icon('alert-triangle', 15)}</span>
               <span class="home-tracker-copy">
                 <small>Issues</small>
                 <b>${issueSummary.open ? `${issueSummary.open} open` : issueSummary.total ? 'All resolved' : 'No issues'}</b>
               </span>
               <span class="home-tracker-percent">${issueSummary.percent}%</span>
-            </span>
+            </button>
             <span class="home-tracker-meter"><i style=${`width:${issueSummary.percent}%`}></i></span>
+            ${sortedIssues.length
+              ? html`
+                  <ul class="home-tracker-list" aria-label="Issues">
+                    ${sortedIssues.map(item => {
+                      const status = issueStatusOf(item);
+                      const meta = ISSUE_STATUS_META[status];
+                      const high = item.priority === 'high';
+                      return html`
+                        <li>
+                          <button
+                            type="button"
+                            class=${`home-tracker-item status-${status}`}
+                            aria-label=${`${item.title || 'Untitled issue'} — ${meta.label}${high ? ', high priority' : ''}`}
+                            @click=${() => this.launch('issues')}
+                          >
+                            <span class="home-tracker-item-status ${status}" aria-hidden="true">${icon(meta.icon, 12)}</span>
+                            <span class="home-tracker-item-copy">
+                              <b>${item.title || 'Untitled issue'}</b>
+                              <small>${meta.label}${high ? ' · High priority' : ''}</small>
+                            </span>
+                          </button>
+                        </li>
+                      `;
+                    })}
+                  </ul>
+                `
+              : html`<p class="home-tracker-empty">No issues yet. Tap to add one.</p>`}
             <small class="home-tracker-foot">${issueSummary.total ? `${issueSummary.done}/${issueSummary.total} resolved` : 'Tap to add'}</small>
-          </button>
-          <button class="home-tracker-card" data-tracker="progress" @click=${() => this.launch('progress')}>
-            <span class="home-tracker-head">
+          </section>
+          <section class="home-tracker-card" data-tracker="progress" aria-label="Progress">
+            <button
+              type="button"
+              class="home-tracker-head home-tracker-launch"
+              aria-label="Open Progress app"
+              @click=${() => this.launch('progress')}
+            >
               <span class="home-tracker-icon">${icon('gauge', 15)}</span>
               <span class="home-tracker-copy">
                 <small>Progress</small>
                 <b>${goalSummary.goals ? `${goalSummary.percent}%` : 'No goals'}</b>
               </span>
               <span class="home-tracker-percent">${goalSummary.goals ? `${formatGoalTotal(goalSummary.current)}/${formatGoalTotal(goalSummary.target)}` : '—'}</span>
-            </span>
+            </button>
             <span class="home-tracker-meter"><i style=${`width:${goalSummary.percent}%`}></i></span>
+            ${goalList.length
+              ? html`
+                  <ul class="home-tracker-list" aria-label="Progress goals">
+                    ${goalList.map(
+                      goal => html`
+                        <li>
+                          <button
+                            type="button"
+                            class="home-tracker-item goal"
+                            aria-label=${`${goal.title || 'Untitled goal'} — ${goalPercent(goal)} percent`}
+                            @click=${() => this.launch('progress')}
+                          >
+                            <span class="home-tracker-item-copy">
+                              <b>${goal.title || 'Untitled goal'}</b>
+                              <small>${goalPercent(goal)}% · ${goalTotal(goal)}</small>
+                            </span>
+                          </button>
+                        </li>
+                      `,
+                    )}
+                  </ul>
+                `
+              : html`<p class="home-tracker-empty">No goals yet. Tap to add one.</p>`}
             <small class="home-tracker-foot">${goalSummary.goals ? `${goalSummary.goals} goal${goalSummary.goals === 1 ? '' : 's'} tracked` : 'Tap to add'}</small>
-          </button>
+          </section>
         </div>
         ${homeWidget.get()
           ? html`
@@ -1839,6 +1983,56 @@ export class OsShell extends OrbitElement {
               </div>
             `
           : nothing}
+        <div class="planet-controls" role="group" aria-label="Planet controls">
+          <button
+            type="button"
+            class="planet-control"
+            aria-label=${planetHeld
+              ? 'Planet rotation held by reduced motion'
+              : planetSpinning
+                ? 'Pause planet rotation'
+                : 'Resume planet rotation'}
+            aria-pressed=${planetSpinning ? 'true' : 'false'}
+            title=${planetHeld
+              ? 'Rotation held by reduced motion'
+              : planetSpinning
+                ? 'Pause rotation'
+                : 'Resume rotation'}
+            @click=${() => setEarthSpin(!planetSpinning)}
+          >
+            ${icon(planetSpinning && !planetHeld ? 'player-pause' : 'player-play', 15)}
+          </button>
+          <button
+            type="button"
+            class="planet-control"
+            aria-label="Zoom out globe"
+            title="Zoom out"
+            ?disabled=${planetZoomOut}
+            @click=${() => zoomEarth(-EARTH_ZOOM_STEP)}
+          >
+            ${icon('circle-minus', 15)}
+          </button>
+          <button
+            type="button"
+            class="planet-control"
+            aria-label="Zoom in globe"
+            title="Zoom in"
+            ?disabled=${planetZoomIn}
+            @click=${() => zoomEarth(EARTH_ZOOM_STEP)}
+          >
+            ${icon('plus', 15)}
+          </button>
+          <button
+            type="button"
+            class="planet-control"
+            aria-label="Reset globe view"
+            title="Reset view"
+            ?disabled=${planetDefault}
+            @click=${() => resetEarthView()}
+          >
+            ${icon('rotate-clockwise', 15)}
+          </button>
+        </div>
       </div>
     `;
   }
@@ -2273,11 +2467,17 @@ export class OsShell extends OrbitElement {
       !this.locked && !this.activeApp && (this.surface === 'home' || this.surface === 'edit');
     const omnibarDeck = omnibarActive && this.omnibarState.open && !this.omnibarState.hidden;
     const omnibarOsk = omnibarDeck && this.omnibarState.osk;
+    const earth = normalizeEarthView(earthView.get());
+    const planetInteractive =
+      !this.locked && !this.activeApp && this.surface === 'home' && !omnibarDeck;
     const currentApp = this.activeApp ? apps.find(app => app.id === this.activeApp) : null;
     return html`
       <main
         class=${`os-stage ${light ? 'light-mode' : ''} ${reduceMotion.get() ? 'reduce-motion' : ''}`}
-        style=${styleMap({ '--accent': accent.get() })}
+        style=${styleMap({
+          '--accent': accent.get(),
+          '--om-opacity': `${Math.max(0, Math.min(80, Number(omnibarOpacity.get()) || 0))}%`,
+        })}
         @touchstart=${event => this.onTouchStart(event)}
         @touchmove=${event => this.onTouchMove(event)}
         @touchend=${event => this.onTouchEnd(event)}
@@ -2301,6 +2501,14 @@ export class OsShell extends OrbitElement {
             .light=${light}
             .active=${wallpaperVisible}
             .reducedMotion=${reduceMotion.get()}
+            .brightness=${earthBrightness.get()}
+            .dim=${omnibarDeck ? 1 : 0}
+            .spin=${earthSpin.get()}
+            .yaw=${earth.yaw}
+            .pitch=${earth.pitch}
+            .zoom=${earth.zoom}
+            .interactive=${planetInteractive}
+            @orbit-planet-view=${event => setEarthView(event.detail)}
           ></orbit-wallpaper>
           ${isHome ? this.renderHome() : nothing}
           ${this.surface === 'drawer' && !this.activeApp ? this.renderDrawer() : nothing}

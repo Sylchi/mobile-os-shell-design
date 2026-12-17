@@ -4,6 +4,14 @@ import {
   ESRI_IMAGERY_CREDIT,
   loadEarthMosaic,
 } from './lib/earth-tiles.js';
+import {
+  EARTH_BRIGHTNESS_DEFAULT,
+  EARTH_PITCH_LIMIT,
+  EARTH_ZOOM_MAX,
+  EARTH_ZOOM_MIN,
+  earthBrightnessGain,
+  normalizeEarthView,
+} from './lib/planet-view.js';
 
 /*
  * Live Earth home wallpaper.
@@ -44,6 +52,11 @@ uniform float u_light;
 uniform float u_fold;
 uniform float u_earth;
 uniform float u_liveMix;
+uniform float u_gain;
+uniform float u_dim;
+uniform float u_spinAngle;
+uniform float u_pitch;
+uniform float u_zoom;
 uniform sampler2D u_day;
 uniform sampler2D u_night;
 uniform sampler2D u_clouds;
@@ -94,6 +107,12 @@ vec3 rotateZ(vec3 v, float a) {
   return vec3(c * v.x - s * v.y, s * v.x + c * v.y, v.z);
 }
 
+vec3 rotateX(vec3 v, float a) {
+  float c = cos(a);
+  float s = sin(a);
+  return vec3(v.x, c * v.y - s * v.z, s * v.y + c * v.z);
+}
+
 vec2 equirectUv(vec3 n) {
   float lon = atan(n.x, n.z);
   float lat = asin(clamp(n.y, -1.0, 1.0));
@@ -120,6 +139,18 @@ void main() {
   vec3 lightBg = mix(vec3(0.93, 0.96, 0.95), vec3(0.76, 0.85, 0.86), clamp(uv.y + 0.55, 0.0, 1.0));
   vec3 col = mix(darkBg, lightBg, u_light);
   vec3 accent = u_accent;
+
+  // Keep the real-Earth globe comfortably behind UI text. The user-tunable
+  // gain dims the planet; an open conversation dims it a little further
+  // without adding a heavy panel behind replies.
+  float gain = clamp(u_gain, 0.15, 1.0);
+  float dim = clamp(u_dim, 0.0, 1.0);
+  float earthGain = mix(
+    gain * mix(1.0, 0.58, dim),
+    mix(0.72, 1.0, gain) * mix(1.0, 0.80, dim),
+    u_light
+  );
+  float glowGain = mix(0.5, 1.0, earthGain);
 
   // A soft galactic band behind the planet, only in the dark palette.
   float band = exp(-pow(uv.x * 0.44 + uv.y * 0.90 - 0.10, 2.0) * 4.4);
@@ -148,7 +179,7 @@ void main() {
   float aspect = res.x / max(res.y, 1.0);
   float wide = smoothstep(0.9, 1.5, aspect);
   vec2 center = vec2(0.0, mix(-0.172, -0.14, wide));
-  float radius = mix(0.435, 0.33, wide);
+  float radius = mix(0.435, 0.33, wide) * clamp(u_zoom, 0.6, 1.8);
   vec2 rel = screenUv + u_pointer * vec2(0.016, 0.012) - center;
   float fold = clamp(u_fold, 0.0, 1.0);
   vec2 foldedRel = vec2(rel.x / mix(1.0, 1.55, fold), rel.y / mix(1.0, 0.36, fold));
@@ -161,8 +192,8 @@ void main() {
   vec3 airColor = mix(vec3(0.26, 0.56, 0.98), accent, 0.38);
   float outerHalo = exp(-max(gd - radius, 0.0) * 7.2);
   float tightHalo = exp(-max(gd - radius, 0.0) * 26.0);
-  col += airColor * outerHalo * mix(0.10, 0.78, haloAngle) * mix(1.0, 0.38, u_light) * (1.0 - fold * 0.35);
-  col += accent * tightHalo * 0.20 * mix(1.0, 0.45, u_light);
+  col += airColor * outerHalo * mix(0.10, 0.78, haloAngle) * mix(1.0, 0.38, u_light) * (1.0 - fold * 0.35) * glowGain;
+  col += accent * tightHalo * 0.20 * mix(1.0, 0.45, u_light) * glowGain;
 
   // Thin orbital arcs around the planet, drawn behind it.
   float ringRot = -0.36;
@@ -173,15 +204,15 @@ void main() {
   float ringInner = smoothstep(0.0055, 0.0, abs(ellipse - 0.66));
   float ringOuter = smoothstep(0.0038, 0.0, abs(ellipse - 0.79));
   float ringSweep = 0.28 + 0.30 * sin(atan(rp.y, rp.x) * 2.0 + t * 0.24);
-  col += accent * (ringInner * 0.34 + ringOuter * 0.14) * ringSweep * mix(1.0, 0.45, u_light) * (1.0 - fold * 0.75);
+  col += accent * (ringInner * 0.34 + ringOuter * 0.14) * ringSweep * mix(1.0, 0.45, u_light) * (1.0 - fold * 0.75) * glowGain;
 
   float orbit = t * 0.26;
   vec2 satLocal = vec2(cos(orbit) * 0.74 * 0.66, sin(orbit) * 0.245 * 0.66);
   vec2 satWorld = vec2(cr * satLocal.x + sr * satLocal.y, -sr * satLocal.x + cr * satLocal.y);
   vec2 satFolded = vec2(satWorld.x / mix(1.0, 1.55, fold), satWorld.y / mix(1.0, 0.36, fold));
   float satDist = length(shapeRel - satFolded);
-  col += accent * exp(-satDist * 150.0) * 1.05 * (1.0 - fold * 0.8);
-  col += vec3(0.94, 1.0, 0.97) * exp(-satDist * 460.0) * mix(0.75, 0.35, u_light);
+  col += accent * exp(-satDist * 150.0) * 1.05 * (1.0 - fold * 0.8) * glowGain;
+  col += vec3(0.94, 1.0, 0.97) * exp(-satDist * 460.0) * mix(0.75, 0.35, u_light) * glowGain;
 
   // Planet disc.
   if (gd < radius) {
@@ -201,9 +232,11 @@ void main() {
     vec3 surface;
     if (u_earth > 0.5) {
       // Rotate the texture frame, not the lighting frame: the sphere stays
-      // round and the continents drift under a steady sun.
-      vec3 oriented = rotateY(n, t * 0.018 + 0.62);
+      // round and the continents drift under a steady sun. Drag adds pitch
+      // and yaw; zoom only scales the disc radius above.
+      vec3 oriented = rotateY(n, u_spinAngle);
       oriented = rotateZ(oriented, -0.16);
+      oriented = rotateX(oriented, clamp(u_pitch, -1.2, 1.2));
       vec2 euv = equirectUv(oriented);
       vec2 cuv = vec2(euv.x + t * 0.00115, euv.y);
 
@@ -254,6 +287,7 @@ void main() {
 
     float rimSun = clamp(dot(normalize(n.xy + 1e-5), sun2d) * 0.5 + 0.55, 0.0, 1.15);
     surface += rim * fresnel * (0.30 + 0.86 * rimSun) * mix(0.95, 0.55, u_light);
+    surface *= earthGain;
 
     float mask = smoothstep(1.0, 0.992, sqrt(q2));
     col = mix(col, surface, mask);
@@ -335,6 +369,13 @@ export class OrbitWallpaper extends OrbitElement {
     preview: { type: Boolean },
     folded: { attribute: 'folded', type: Boolean },
     reducedMotion: { attribute: 'reduced-motion', type: Boolean },
+    brightness: { type: Number },
+    dim: { type: Number },
+    spin: { type: Boolean },
+    yaw: { type: Number },
+    pitch: { type: Number },
+    zoom: { type: Number },
+    interactive: { type: Boolean },
   };
 
   #canvas = null;
@@ -367,6 +408,13 @@ export class OrbitWallpaper extends OrbitElement {
   #liveRetry = 0;
   #liveFailures = 0;
   #creditEl = null;
+  #view = { yaw: 0, pitch: 0, zoom: 1 };
+  #propView = { yaw: Number.NaN, pitch: Number.NaN, zoom: Number.NaN };
+  #spinAngle = 0.62;
+  #planetPointers = new Map();
+  #planetDrag = null;
+  #planetPinch = null;
+  #wheelCommit = 0;
   #tick = now => {
     this.#raf = 0;
     if (!this.active || !this.#gl || document.hidden) return;
@@ -382,6 +430,13 @@ export class OrbitWallpaper extends OrbitElement {
     this.preview = false;
     this.folded = false;
     this.reducedMotion = false;
+    this.brightness = EARTH_BRIGHTNESS_DEFAULT;
+    this.dim = 0;
+    this.spin = true;
+    this.yaw = 0;
+    this.pitch = 0;
+    this.zoom = 1;
+    this.interactive = false;
   }
 
   onConnected() {
@@ -404,6 +459,11 @@ export class OrbitWallpaper extends OrbitElement {
       },
       { capture: true, passive: true },
     );
+    this.on(window, 'pointerdown', event => this.#onPointerDown(event), { capture: true });
+    this.on(window, 'pointermove', event => this.#onPointerMove(event), { capture: true });
+    this.on(window, 'pointerup', event => this.#onPointerUp(event), { capture: true });
+    this.on(window, 'pointercancel', event => this.#onPointerUp(event), { capture: true });
+    this.on(window, 'wheel', event => this.#onWheel(event), { capture: true, passive: false });
     this.on(window, 'online', () => this.#retryLive());
     this.onCleanup(() => {
       this.#disposed = true;
@@ -416,6 +476,13 @@ export class OrbitWallpaper extends OrbitElement {
         clearTimeout(this.#liveRetry);
         this.#liveRetry = 0;
       }
+      if (this.#wheelCommit) {
+        clearTimeout(this.#wheelCommit);
+        this.#wheelCommit = 0;
+      }
+      this.#planetPointers.clear();
+      this.#planetDrag = null;
+      this.#planetPinch = null;
       this.#resizeObserver?.disconnect();
       this.#resizeObserver = null;
       if (this.#gl) {
@@ -442,7 +509,182 @@ export class OrbitWallpaper extends OrbitElement {
   updated() {
     this.#init();
     this.#syncFold();
+    this.#syncViewProps();
     this.#sync();
+  }
+
+  #syncViewProps() {
+    const yaw = Number(this.yaw);
+    const pitch = Number(this.pitch);
+    const zoom = Number(this.zoom);
+    if (Number.isFinite(yaw) && yaw !== this.#propView.yaw) {
+      this.#view.yaw = yaw;
+      this.#propView.yaw = yaw;
+    }
+    if (Number.isFinite(pitch) && pitch !== this.#propView.pitch) {
+      this.#view.pitch = pitch;
+      this.#propView.pitch = pitch;
+    }
+    if (Number.isFinite(zoom) && zoom !== this.#propView.zoom) {
+      this.#view.zoom = zoom;
+      this.#propView.zoom = zoom;
+    }
+  }
+
+  /* --------------------------------------------------- planet interaction */
+
+  #planetTargetAllowed(event) {
+    if (!this.interactive || this.folded) return false;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return false;
+    if (target.closest('input, textarea, select, [contenteditable="true"]')) return false;
+    if (this.preview) return this.contains(target);
+    if (!this.active) return false;
+    if (!target.closest('.home-screen')) return false;
+    if (
+      target.closest(
+        'button, a, .home-topline, .clock-widget, .home-trackers, .home-widget-slot, .planet-controls, .floating-layer, .orbit-omnibar, .edit-sheet, .app-window',
+      )
+    ) {
+      return false;
+    }
+    const rect = this.getBoundingClientRect();
+    if (!rect.width || !rect.height) return false;
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    // Keep the shell's edge/top/bottom swipe gestures outside the globe drag.
+    if (x < 28 || x > rect.width - 28) return false;
+    if (y < 56 || y > rect.height - 130) return false;
+    return true;
+  }
+
+  #onPointerDown(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (!this.#planetTargetAllowed(event)) return;
+    if (typeof event.pointerId !== 'number') return;
+    if (event.cancelable) event.preventDefault();
+    this.#planetPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (this.#planetPointers.size >= 2) {
+      const [first, second] = [...this.#planetPointers.values()];
+      this.#planetDrag = null;
+      this.#planetPinch = {
+        distance: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)),
+        zoom: this.#view.zoom,
+        moved: false,
+      };
+      return;
+    }
+    this.#planetDrag = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      yaw: this.#view.yaw,
+      pitch: this.#view.pitch,
+      moved: false,
+    };
+  }
+
+  #onPointerMove(event) {
+    const tracked = this.#planetPointers.get(event.pointerId);
+    if (!tracked) return;
+    tracked.x = event.clientX;
+    tracked.y = event.clientY;
+    if (this.#planetPinch && this.#planetPointers.size >= 2) {
+      const [first, second] = [...this.#planetPointers.values()];
+      const distance = Math.max(1, Math.hypot(first.x - second.x, first.y - second.y));
+      const ratio = distance / this.#planetPinch.distance;
+      const zoom = Math.max(
+        EARTH_ZOOM_MIN,
+        Math.min(EARTH_ZOOM_MAX, this.#planetPinch.zoom * ratio),
+      );
+      if (Math.abs(zoom - this.#view.zoom) > 0.0005) {
+        this.#view.zoom = zoom;
+        this.#planetPinch.moved = true;
+        this.#refreshInteractiveFrame();
+      }
+      if (event.cancelable) event.preventDefault();
+      return;
+    }
+    const drag = this.#planetDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+    drag.moved = true;
+    this.#view.yaw = drag.yaw - dx * 0.006;
+    this.#view.pitch = Math.max(
+      -EARTH_PITCH_LIMIT,
+      Math.min(EARTH_PITCH_LIMIT, drag.pitch - dy * 0.005),
+    );
+    this.#refreshInteractiveFrame();
+    if (event.cancelable) event.preventDefault();
+  }
+
+  #onPointerUp(event) {
+    if (!this.#planetPointers.has(event.pointerId)) return;
+    const pinch = this.#planetPinch;
+    const drag = this.#planetDrag;
+    this.#planetPointers.delete(event.pointerId);
+    if (pinch) {
+      this.#planetPinch = null;
+      this.#planetDrag = null;
+      if (pinch.moved) this.#commitView();
+      return;
+    }
+    if (drag && drag.pointerId === event.pointerId) {
+      this.#planetDrag = null;
+      if (drag.moved) this.#commitView();
+    }
+  }
+
+  #onWheel(event) {
+    if (!this.interactive || this.folded) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    if (this.preview) {
+      if (!this.contains(target)) return;
+    } else {
+      if (!this.active || !target.closest('.home-screen')) return;
+      if (
+        target.closest(
+          'input, textarea, select, button, a, .home-topline, .clock-widget, .home-trackers, .home-widget-slot, .planet-controls, .floating-layer, .orbit-omnibar, .edit-sheet, .app-window',
+        )
+      ) {
+        return;
+      }
+    }
+    if (!event.deltaY) return;
+    const factor = event.deltaY < 0 ? 1.06 : 1 / 1.06;
+    const zoom = Math.max(
+      EARTH_ZOOM_MIN,
+      Math.min(EARTH_ZOOM_MAX, this.#view.zoom * factor),
+    );
+    if (Math.abs(zoom - this.#view.zoom) < 0.0005) return;
+    if (event.cancelable) event.preventDefault();
+    this.#view.zoom = zoom;
+    this.#refreshInteractiveFrame();
+    if (this.#wheelCommit) clearTimeout(this.#wheelCommit);
+    this.#wheelCommit = window.setTimeout(() => {
+      this.#wheelCommit = 0;
+      this.#commitView();
+    }, 180);
+  }
+
+  #refreshInteractiveFrame() {
+    if (!this.#gl) return;
+    if (this.reducedMotion || !this.#raf) this.#draw(performance.now());
+  }
+
+  #commitView() {
+    const view = normalizeEarthView(this.#view);
+    this.#view = { ...view };
+    this.dispatchEvent(
+      new CustomEvent('orbit-planet-view', {
+        detail: { ...view },
+        bubbles: true,
+        composed: true,
+      }),
+    );
   }
 
   #syncFold() {
@@ -589,6 +831,11 @@ export class OrbitWallpaper extends OrbitElement {
         fold: gl.getUniformLocation(program, 'u_fold'),
         earth: gl.getUniformLocation(program, 'u_earth'),
         liveMix: gl.getUniformLocation(program, 'u_liveMix'),
+        gain: gl.getUniformLocation(program, 'u_gain'),
+        dim: gl.getUniformLocation(program, 'u_dim'),
+        spinAngle: gl.getUniformLocation(program, 'u_spinAngle'),
+        pitch: gl.getUniformLocation(program, 'u_pitch'),
+        zoom: gl.getUniformLocation(program, 'u_zoom'),
         day: gl.getUniformLocation(program, 'u_day'),
         night: gl.getUniformLocation(program, 'u_night'),
         clouds: gl.getUniformLocation(program, 'u_clouds'),
@@ -828,6 +1075,10 @@ export class OrbitWallpaper extends OrbitElement {
     const stamp = typeof now === 'number' ? now : performance.now();
     const dt = this.#lastFrame ? Math.min(0.1, Math.max(0, (stamp - this.#lastFrame) / 1000)) : 0.016;
     this.#lastFrame = stamp;
+    if (!this.reducedMotion && this.spin) {
+      this.#spinAngle += dt * 0.018;
+      if (this.#spinAngle > Math.PI * 2) this.#spinAngle -= Math.PI * 2;
+    }
     if (this.#foldAnim) {
       const anim = this.#foldAnim;
       const progress = Math.min(1, Math.max(0, (stamp - anim.start) / anim.duration));
@@ -862,6 +1113,11 @@ export class OrbitWallpaper extends OrbitElement {
     gl.uniform1f(uniforms.fold, fold);
     gl.uniform1f(uniforms.earth, this.#assetsReady ? 1 : 0);
     gl.uniform1f(uniforms.liveMix, this.#liveBlend);
+    gl.uniform1f(uniforms.gain, earthBrightnessGain(this.brightness));
+    gl.uniform1f(uniforms.dim, Math.max(0, Math.min(1, Number(this.dim) || 0)));
+    gl.uniform1f(uniforms.spinAngle, this.#spinAngle + this.#view.yaw);
+    gl.uniform1f(uniforms.pitch, this.#view.pitch);
+    gl.uniform1f(uniforms.zoom, this.#view.zoom);
 
     if (this.#textures) {
       gl.activeTexture(gl.TEXTURE0);

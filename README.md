@@ -211,6 +211,8 @@ Suites:
 - `test/earth-tiles.test.mjs` — Esri World Imagery tile URL order, mosaic
   dimensions/coordinates, tile stitching, partial-failure rejection, aborts
   and timeouts.
+- `test/planet-view.test.mjs` — globe brightness/view clamping, yaw wrapping,
+  zoom steps and reset helpers shared by the shader and settings.
 
 Repository test history (`test_runs` / `test_cases`) is exposed through
 `GET /api/tests/summary`, `GET /api/tests/runs?limit=&ok=` and
@@ -266,13 +268,14 @@ contact and command APIs. Other prompts post to `/api/assistant/stream`; the
 Node bridge lazily starts its own `opencode serve --hostname 127.0.0.1 --port 0`
 with a random `OPENCODE_PASSWORD`, or uses `OPENCODE_SERVER_URL` /
 `OPENCODE_URL` plus `OPENCODE_PASSWORD` when supplied.
-`ORBIT_OPENCODE_TIMEOUT_MS` overrides the five-minute reply timeout. Deltas are
-relayed as server-sent events and the session id is kept in
-`orbit-assistant-session-v1` so follow-up prompts share context; clearing the
-conversation starts a fresh session. Project instructions in `AGENTS.md` are
-loaded into OpenCode sessions; `ORBIT_OPENCODE_AGENT` / `OPENCODE_AGENT` and
-`ORBIT_OPENCODE_MODEL` / `OPENCODE_MODEL` (`provider/model`) optionally pin an
-agent and model.
+`ORBIT_OPENCODE_TIMEOUT_MS` optionally sets an inactivity timeout for a reply;
+it is disabled by default so long-running agent turns wait until they finish or
+the user presses Stop/Esc. Deltas are relayed as server-sent events and the
+session id is kept in `orbit-assistant-session-v1` so follow-up prompts share
+context; clearing the conversation starts a fresh session. Project instructions
+in `AGENTS.md` are loaded into OpenCode sessions; `ORBIT_OPENCODE_AGENT` /
+`OPENCODE_AGENT` and `ORBIT_OPENCODE_MODEL` / `OPENCODE_MODEL`
+(`provider/model`) optionally pin an agent and model.
 
 When OpenCode fails (rate limit, provider error, timeout) the stream sends a
 `fallback` event with the error reason and the omnibar shows that reason above
@@ -281,8 +284,13 @@ the local answer instead of presenting the fallback as an assistant reply.
 search queries; source-code and free-form questions report that OpenCode is
 unavailable rather than dumping keyword-matched docs/wiki rows.
 
-Replies stream inline in the omnibar conversation thread as background-free
-token text with a live caret, instead of opening a separate assistant window.
+Replies stream inline in the omnibar conversation thread instead of opening a
+separate assistant window. The Node bridge relays reasoning, tool calls/status/
+output and text as `timeline` SSE frames; `client/lib/omnibar-timeline.js` keeps
+them ordered, bounded for persistence and settled when a turn stops or the page
+reloads, and the omnibar renders reasoning, tool cards and markdown text
+segments incrementally with a live caret. While the omnibar is open the home
+stage fades out so the translucent thread never overlaps the tracker widgets.
 User prompts are plain right-aligned text in the same thread. Static builds skip
 the stream and use the local `/api/assistant` answer through the same inline
 path.
@@ -294,15 +302,21 @@ Orbital AI/edit controls and the issue/progress tracker cards live over the
 wallpaper. Long-press a floatable control to detach it, drag/resize it, and its
 geometry is saved through the `floating-layout` state atom (IndexedDB mirror
 plus `/api/state`, so it survives reloads and syncs between tabs/tabs and the
-bridge). A legacy `localStorage` `orbit-floating-layout-v1` layout is imported
+bridge). Drags, resizes and zooms autosave on release; the floating toolbar
+also has an explicit **Save** button with a brief Saved confirmation. A legacy
+`localStorage` `orbit-floating-layout-v1` layout is imported
 once when no stored layout exists, and removed `weather`, dock and old app-grid
 entries are dropped.
 
-Issues and progress goals are durable `mongoAtom` state (`client/stores/trackers.js`)
-shown as tappable summary cards on the home screen and full apps (`Issues`,
-`Progress`). Both use the same `client/lib/progress.js` arithmetic, so the
-percentage on a home card, the tracker summary and the progress action all
-agree.
+Issues and progress goals are durable `mongoAtom` state
+(`client/stores/trackers.js`). The home widgets list every issue with its
+status/priority and every goal with its current/target progress in scrollable
+lists, so the tracker can be read without opening an app; the widget header and
+each row open the full `Issues` / `Progress` app. Fresh installs start from
+seeded lists that mirror the current repository state, and the first user edit
+replaces those defaults with the stored list. Both widgets use the same
+`client/lib/progress.js` arithmetic, so the percentage on a home widget, the
+tracker summary and the progress action all agree.
 
 Settings → Storage renders the local mirror status plus an **IndexedDB
 explorer** (`client/apps/idb-explorer.js`). It lists the browser-owned
@@ -325,6 +339,16 @@ backoff and reconnect retry). The settings preview uses the bundled textures
 only, and WebGL failure falls back to the CSS globe. `public/sw.js` precaches
 the textures for offline boots. `test/earth-tiles.test.mjs` covers tile URL
 order, mosaic coordinates, stitching, failure rejection, aborts and timeouts.
+
+The globe is intentionally dimmer than the satellite source so widgets and
+assistant replies stay legible over it. Earth brightness (20–100%, default 55%)
+is stored in the `earth-brightness` atom and the shader dims the planet a
+little further while an omnibar conversation is open. Dragging empty home
+space rotates the globe (`earth-view`), wheel/pinch zooms it, and the home
+planet controls pause/resume auto-spin (`earth-spin`), zoom in/out and reset
+the view; the consumer toggle is also in Settings → Wallpaper & style.
+`client/lib/planet-view.js` centralizes the shared clamping and view
+normalization used by the shader, shell controls and settings preview.
 
 ### Files, workspace and lambda tests
 

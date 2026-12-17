@@ -1,5 +1,12 @@
 import { mongoAtom } from '../lib/store.js';
 import { manifestTheme } from '../theme.js';
+import {
+  EARTH_BRIGHTNESS_DEFAULT,
+  clampEarthBrightness,
+  normalizeEarthView,
+  sameEarthView,
+  zoomEarthView,
+} from '../lib/planet-view.js';
 
 /** Durable shell preferences. Every value round-trips through MongoDB. */
 export const accent = mongoAtom('accent', manifestTheme.accent);
@@ -41,6 +48,53 @@ export const clockAlarms = mongoAtom('clock-alarms', [
   { time: '9:00', days: 'Every day', on: true },
 ]);
 export const showHomeLabels = mongoAtom('show-home-labels', true);
+export const omnibarOpacity = mongoAtom('omnibar-opacity', 20);
+export const earthBrightness = mongoAtom('earth-brightness', EARTH_BRIGHTNESS_DEFAULT);
+export const earthSpin = mongoAtom('earth-spin', true);
+export const earthView = mongoAtom('earth-view', { yaw: 0, pitch: 0, zoom: 1 });
+
+/** Clamp the omnibar tint opacity to a usable 0–80% range. */
+export function setOmnibarOpacity(value) {
+  const percent = Number(value);
+  if (!Number.isFinite(percent)) return;
+  omnibarOpacity.set(Math.max(0, Math.min(80, Math.round(percent))));
+}
+
+/** Keep the planet dim enough for widgets/replies to stay legible. */
+export function setEarthBrightness(value) {
+  const next = clampEarthBrightness(value);
+  if (next === clampEarthBrightness(earthBrightness.get())) return next;
+  earthBrightness.set(next);
+  return next;
+}
+
+export function setEarthSpin(enabled) {
+  const next = Boolean(enabled);
+  if (next === Boolean(earthSpin.get())) return next;
+  earthSpin.set(next);
+  return next;
+}
+
+export function setEarthView(patch = {}) {
+  const current = normalizeEarthView(earthView.get());
+  const source = patch && typeof patch === 'object' ? patch : {};
+  const next = normalizeEarthView({ ...current, ...source });
+  if (sameEarthView(current, next)) return current;
+  earthView.set(next);
+  return next;
+}
+
+export function zoomEarth(delta) {
+  const current = normalizeEarthView(earthView.get());
+  const next = zoomEarthView(current, delta);
+  if (sameEarthView(current, next)) return current;
+  earthView.set(next);
+  return next;
+}
+
+export function resetEarthView() {
+  return setEarthView({ yaw: 0, pitch: 0, zoom: 1 });
+}
 
 function setToggle(label, enabled) {
   toggles.set({ ...toggles.get(), [label]: enabled });

@@ -2,8 +2,8 @@
  * Client transport for the omnibar assistant.
  *
  * On the Node server the reply comes from `opencode serve` through
- * `POST /api/assistant/stream` (server-sent events: session, status, delta,
- * fallback, done, error). In the browser-only/static build the same call falls
+ * `POST /api/assistant/stream` (server-sent events: session, status, timeline,
+ * delta, fallback, done, error). In the browser-only/static build the same call falls
  * back to the local `/api/assistant` answer and reveals it through the same
  * callback shape, so the inline reply pipeline doesn't need two code paths.
  */

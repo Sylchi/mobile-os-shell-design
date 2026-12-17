@@ -29,6 +29,11 @@ adds host radios/system controls, ingestion, and the OpenCode assistant.
 
 ## Conventions
 
+- Progress and issues live in the shell's built-in **Issues** and **Progress**
+  apps (`client/stores/trackers.js`), not in markdown checklist files. The home
+  tracker widgets list the same issue/goal rows directly; when behaviour changes,
+  keep those list trackers' seeded/default state aligned with the real repository
+  status.
 - Plain ESM, no bundler, no new runtime dependencies or frameworks. Keep code
   consistent with the surrounding file (naming, 2-space indentation, small helpers).
 - Shared browser/Node logic belongs under `client/lib/`; Node-only modules under `lib/`.
@@ -42,6 +47,11 @@ adds host radios/system controls, ingestion, and the OpenCode assistant.
   online (keep the *Powered by Esri* attribution visible whenever they do). No
   bundler, no Cesium/three.js dependency. Keep the `textures/` entries in
   `public/sw.js` so offline boots still have the globe.
+- Globe brightness, spin and drag/zoom view persist through the
+  `earth-brightness`, `earth-spin` and `earth-view` atoms in
+  `client/stores/settings.js`; shared clamping lives in
+  `client/lib/planet-view.js`. Keep the shader dim while a conversation is open
+  and the home planet controls reachable without covering widgets.
 - Preserve user changes in the working tree; do not reset or rewrite unrelated files.
 
 ## Assistant / Orbit AI
@@ -49,6 +59,9 @@ adds host radios/system controls, ingestion, and the OpenCode assistant.
 - The omnibar (`client/omnibar.js`) posts prompts to `POST /api/assistant/stream`.
 - The Node bridge streams replies from a lazily spawned `opencode serve`
   (`lib/opencode.server.js`), reusing the session id kept in localStorage.
+  Reasoning, tool and text updates are relayed as `timeline` SSE frames;
+  `client/lib/omnibar-timeline.js` and the omnibar renderer must stay in sync
+  with those event shapes.
 - This file (`AGENTS.md`) is loaded into OpenCode sessions. Keep it accurate so
   the assistant knows the repo structure and constraints.
 - `ORBIT_OPENCODE_AGENT` / `OPENCODE_AGENT` selects an OpenCode agent;

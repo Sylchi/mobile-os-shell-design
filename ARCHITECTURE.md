@@ -266,13 +266,22 @@ in-process browser bus (`browser-events.js` + optional `BroadcastChannel`);
   Durable shell preferences include the dragged/resized `floating-layout`
   geometry, issue tracker and progress goal lists, and connect to the UI
   through `mongoAtom`; there is no `localStorage` layout copy after the
-  one-time legacy migration.
+  one-time legacy migration. Floating tiles autosave drag/resize/zoom on
+  release and expose an explicit Save button that writes the same atom.
 - `client/lib/idb-explorer.js` + `client/apps/idb-explorer.js`: the read-only
   IndexedDB explorer mounted under Settings → Storage. It enumerates
   `orbit-browser` and `orbit-local` object stores and records through the same
   connections as the runtime, including counts, key paths, filtering and JSON
   detail. `client/lib/progress.js` is the single progress percentage/aggregate
   helper for issue and goal trackers.
+- `client/lib/omnibar-timeline.js`: pure reducer for the omnibar's live
+  reasoning/tool/text timeline. `lib/opencode.server.js` subscribes to the
+  OpenCode event stream, `server/routes/assistant.mjs` relays reasoning, tool
+  and text updates as `timeline` SSE frames, and the reducer upserts entries,
+  bounds persisted history and settles interrupted tools. The home tracker
+  widgets in `client/os-shell.js` read the `client/stores/trackers.js` atoms and
+  list issue/goal rows directly, with `client/lib/progress.js` supplying the
+  shared percentages.
 - The browser app uses the Node framing proxy (`:3001`) when `/api/web/config`
   reports `proxy: true`. In static mode it loads sites directly in a sandboxed
   same-origin-allowed iframe (`proxy: false`) and uses direct CDP autofill when
@@ -289,6 +298,13 @@ in-process browser bus (`browser-events.js` + optional `BroadcastChannel`);
   exponential retry on `online`/visibility, bundled-texture fallback when
   blocked/offline, bundled-only preview, and a CSS fallback when WebGL fails.
   `public/sw.js` precaches `textures/` alongside `client/`.
+- `client/lib/planet-view.js`: shared globe bounds/normalization for the
+  `earth-brightness`, `earth-spin` and `earth-view` settings atoms (default
+  55% brightness, optional auto-spin, drag yaw/pitch, zoom 0.78–1.45). The
+  shader dims the planet while the omnibar conversation is open; drag/wheel/
+  pinch interaction and the home planet controls update the same durable
+  atoms, and Settings → Wallpaper & style exposes brightness, spin, zoom and
+  reset alongside the live preview.
 - The Console app (`client/apps/console.js`) evaluates JavaScript directly in
   the shell's window context via `client/lib/console-eval.js`, capturing
   `console` output, return values and errors with top-level `await` support.

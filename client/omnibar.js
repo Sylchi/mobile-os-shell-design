@@ -23,6 +23,13 @@ import {
   parseBlocks,
   replyText,
 } from './lib/omnibar-text.js';
+import {
+  applyTimelineEvent,
+  restoreTimeline,
+  settleTimeline,
+  toolPresentation,
+  trimTimeline,
+} from './lib/omnibar-timeline.js';
 import { systemInfo, time, wifiState, bluetoothState } from './stores/device.js';
 import {
   clearAssistantSession,
@@ -715,6 +722,7 @@ export class OrbitOmnibar extends OrbitElement {
           text,
           streaming: false,
           bullets: Array.isArray(item.bullets) ? item.bullets.filter(Boolean) : [],
+          timeline: restoreTimeline(item.timeline),
           notice: typeof item.notice === 'string' ? item.notice : '',
           sources: Array.isArray(item.sources) ? item.sources : [],
         });
@@ -768,9 +776,10 @@ export class OrbitOmnibar extends OrbitElement {
       if (message.role !== 'assistant') continue;
       const text = String(message.text ?? '');
       const bullets = Array.isArray(message.bullets) ? message.bullets.filter(Boolean) : [];
+      const timeline = trimTimeline(message.timeline);
       const notice = String(message.notice || '');
-      if (!text.trim() && !bullets.length && !notice.trim()) continue;
-      kept.push({
+      if (!text.trim() && !bullets.length && !notice.trim() && !timeline.length) continue;
+      const row = {
         id: message.id,
         role: 'assistant',
         title: message.title || 'OpenCode',
@@ -778,7 +787,9 @@ export class OrbitOmnibar extends OrbitElement {
         bullets,
         notice,
         sources: Array.isArray(message.sources) ? message.sources : [],
-      });
+      };
+      if (timeline.length) row.timeline = timeline;
+      kept.push(row);
     }
     return kept;
   }
@@ -1286,10 +1297,19 @@ export class OrbitOmnibar extends OrbitElement {
 
     const openMatch = lower.match(/^(?:open|launch|start)(?:\s+(.+))?$/);
     if (openMatch) {
-      const app = this.#findApp(openMatch[1] || '');
+      const target = (openMatch[1] || '').trim();
+      const app = target ? this.#findApp(target) : null;
       if (app) {
         consume();
         this.#runOpen(app.id);
+        return true;
+      }
+      if (target) {
+        const near = this.#nearApps(target);
+        const hint = near.length
+          ? `No app named “${target}”. Did you mean ${near.map(item => item.label).join(' or ')}?`
+          : `No app named “${target}”.`;
+        this.#notice(hint);
         return true;
       }
     }
@@ -1327,10 +1347,6 @@ export class OrbitOmnibar extends OrbitElement {
     }
 
     return false;
-  }
-
-  #streamTokens(text) {
-    return String(text ?? '').match(/\s+|\S+/g) ?? [];
   }
 
   /** Dragging the pill (or spine chrome) down slides it out of the way. */
@@ -1393,6 +1409,8 @@ export class OrbitOmnibar extends OrbitElement {
   }
 
   #replaceRange(start, end, text) {
+    if (this.#historyCursor >= 0) this.#historyCursor = -1;
+    if (this.activeIndex >= 0) this.activeIndex = -1;
     const value = this.draft;
     const from = Math.max(0, Math.min(start, value.length));
     const to = Math.max(from, Math.min(end, value.length));
@@ -1653,6 +1671,60 @@ export class OrbitOmnibar extends OrbitElement {
     this.popup = null;
   }
 
+  /* ---------------------------------------------------------- scroll and keys */
+
+  #onThreadScroll = event => {
+    const el = event.currentTarget;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const pinned = distance < 28;
+    this.#pinned = pinned;
+    const show = !pinned && el.scrollHeight > el.clientHeight + 48;
+    if (this.showJump !== show) this.showJump = show;
+  };
+
+  #jumpToLatest() {
+    this.#pinned = true;
+    if (this.showJump) this.showJump = false;
+    const el = this.#thread;
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+
+  #scrollActiveSuggestion() {
+    window.requestAnimationFrame(() => {
+      if (this.activeIndex < 0) return;
+      const node = this.querySelector(`#om-suggest-${this.activeIndex}`);
+      node?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  #recallAsk(step) {
+    const list = this.#draftHistory;
+    if (!list.length) return false;
+    const input = this.#input;
+    const caretAtStart = !input || (input.selectionStart ?? 0) === 0;
+    if (step < 0) {
+      if (!caretAtStart || this.#historyCursor >= list.length - 1) return false;
+      if (this.#historyCursor < 0) this.#historyDraft = this.draft;
+      this.#historyCursor += 1;
+      this.#setDraftFromRecall(list[this.#historyCursor]);
+      return true;
+    }
+    if (this.#historyCursor < 0) return false;
+    this.#historyCursor -= 1;
+    this.#setDraftFromRecall(
+      this.#historyCursor < 0 ? this.#historyDraft : list[this.#historyCursor],
+    );
+    return true;
+  }
+
+  #setDraftFromRecall(text) {
+    this.activeIndex = -1;
+    this.draft = text;
+    const end = text.length;
+    this.#savedSelection = { start: end, end };
+    window.requestAnimationFrame(() => this.#focusInput());
+  }
+
   /* -------------------------------------------------------------- suggestions */
 
   get suggestions() {
@@ -1729,14 +1801,20 @@ export class OrbitOmnibar extends OrbitElement {
     const term = openCommand ? (openCommand[1] || '').trim() : query;
     if (openCommand || !/^(?:play|resume|pause|stop)\b/.test(query)) {
       const matches = apps
-        .filter(
-          app =>
-            !term ||
-            app.label.toLowerCase().includes(term) ||
-            app.id.includes(term) ||
-            app.subtitle.toLowerCase().includes(term),
-        )
-        .slice(0, openCommand ? 5 : 3);
+        .map(app => ({
+          app,
+          score: term
+            ? Math.max(
+                scoreMatch(app.label, term) * 1.2,
+                scoreMatch(app.id, term),
+                scoreMatch(app.subtitle, term) * 0.6,
+              )
+            : 0,
+        }))
+        .filter(item => item.score >= 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, openCommand ? 5 : 3)
+        .map(item => item.app);
       for (const app of matches) {
         add({
           id: `app:${app.id}`,
@@ -1750,17 +1828,32 @@ export class OrbitOmnibar extends OrbitElement {
     }
 
     if (!call && !text) {
+      const historyMatches = [];
       for (const item of this.commandHistory) {
         const label = this.#historyLabel(item);
         if (!label) continue;
-        const hay = `${label} ${item.action} ${String(item.value ?? '')}`.toLowerCase();
-        if (!hay.includes(query)) continue;
+        const score = Math.max(
+          scoreMatch(label, query),
+          scoreMatch(`${item.action} ${String(item.value ?? '')}`, query) * 0.8,
+        );
+        if (score < 0) continue;
+        historyMatches.push({ item, score });
+      }
+      historyMatches.sort((a, b) => b.score - a.score);
+      for (const { item } of historyMatches) {
         add(this.#historySuggestion(item));
         if (out.length >= 8) break;
       }
     }
 
     return out.slice(0, 8);
+  }
+
+  #searchTerm() {
+    const raw = this.#normalizeCommand(this.draft).toLowerCase();
+    if (!raw) return '';
+    const verb = raw.match(/^(?:open|launch|start|call|dial|phone|text|sms|message)\s+(.*)$/);
+    return (verb ? verb[1] : raw).trim();
   }
 
   /* ---------------------------------------------------------------- actions */
@@ -1815,9 +1908,11 @@ export class OrbitOmnibar extends OrbitElement {
       .find(message => message.role === 'assistant' && message.streaming);
     if (target) {
       const partial = String(target.text || '').trim();
+      const hasTimeline = Array.isArray(target.timeline) && target.timeline.length > 0;
       this.#patchMessage(target.id, {
         streaming: false,
-        text: partial ? target.text : 'Stopped before a reply arrived.',
+        text: partial || hasTimeline ? target.text : 'Stopped before a reply arrived.',
+        timeline: settleTimeline(target.timeline, 'stopped'),
         notice: partial ? 'Stopped — showing the partial reply.' : '',
       });
     }
@@ -1868,6 +1963,7 @@ export class OrbitOmnibar extends OrbitElement {
         role: 'assistant',
         title: 'OpenCode',
         text: '',
+        timeline: [],
         streaming: true,
         sources: [{ label: 'OpenCode', detail: 'opencode serve' }],
       },
@@ -1899,8 +1995,17 @@ export class OrbitOmnibar extends OrbitElement {
             else if (state === 'waiting') {
               this.busyLabel = 'Waiting for approval…';
               this.#announce('Waiting for approval.');
+            } else if (state === 'tool') {
+              const tool = toolPresentation(data?.name);
+              this.busyLabel = data?.detail ? `${tool.label} · ${data.detail}` : tool.label;
             }
             this.requestUpdate();
+          } else if (type === 'timeline' && data) {
+            const message = this.messages.find(item => item.id === assistantId);
+            const timeline = applyTimelineEvent(message?.timeline, data);
+            if (timeline !== message?.timeline) {
+              this.#patchMessage(assistantId, { timeline, streaming: true });
+            }
           } else if (type === 'delta' && data?.text) {
             streamedText += data.text;
             this.#patchMessage(assistantId, { text: streamedText, streaming: true });
@@ -1926,10 +2031,12 @@ export class OrbitOmnibar extends OrbitElement {
       const reason = String(
         result.fallbackReason || fallbackAnswer?.fallbackReason || fallbackReason || '',
       ).trim();
+      const finalMessage = this.messages.find(item => item.id === assistantId);
       this.#patchMessage(assistantId, {
         title: isFallback ? fallbackAnswer?.title || 'Local fallback' : 'OpenCode',
         text: fallbackAnswer?.body || text,
         bullets: Array.isArray(fallbackAnswer?.bullets) ? fallbackAnswer.bullets : [],
+        timeline: settleTimeline(finalMessage?.timeline, 'done'),
         notice: isFallback
           ? reason
             ? `OpenCode unavailable — ${reason}`
@@ -1960,10 +2067,12 @@ export class OrbitOmnibar extends OrbitElement {
       const reason = String(
         answer?.fallbackReason || error?.message || error || 'Unknown error',
       ).trim();
+      const failedMessage = this.messages.find(item => item.id === assistantId);
       this.#patchMessage(assistantId, {
         title: answer?.title || 'Local fallback',
         text: answer?.body || String(error?.message || error || 'Unknown error'),
         bullets: answer?.bullets || [],
+        timeline: settleTimeline(failedMessage?.timeline, 'stopped'),
         notice: `OpenCode unavailable — ${reason}`,
         sources: answer?.sources || [{ label: 'Assistant', detail: 'local fallback' }],
         streaming: false,
@@ -2244,6 +2353,15 @@ export class OrbitOmnibar extends OrbitElement {
     items.push({ label: 'Paste', icon: 'file-text', action: () => this.pasteIntoInput() });
     items.push({ label: 'Select all', icon: 'layout-grid', action: () => this.selectAllInput() });
     if (this.draft) items.push({ label: 'Clear', icon: 'trash', danger: true, action: () => this.clearDraft() });
+    if (this.messages.length) {
+      items.push({ label: 'Copy conversation', icon: 'copy', action: () => this.copyThread() });
+      items.push({
+        label: 'Clear conversation',
+        icon: 'trash',
+        danger: true,
+        action: () => this.clearThread(),
+      });
+    }
     this.openMenu(x, y, items);
     if (fromLongPress) navigator.vibrate?.(8);
   }
@@ -2653,6 +2771,133 @@ export class OrbitOmnibar extends OrbitElement {
     `;
   }
 
+  #renderInline(text) {
+    return inlineParts(text).map(part => {
+      if (part.type === 'code') return html`<code class="om-md-code">${part.text}</code>`;
+      if (part.type === 'bold') return html`<strong>${part.text}</strong>`;
+      if (part.type === 'link') {
+        return html`<a class="om-md-link" href=${part.href} target="_blank" rel="noopener noreferrer">${part.text}</a>`;
+      }
+      return part.text;
+    });
+  }
+
+  #renderBlock(block) {
+    if (block.type === 'code') {
+      return html`
+        <div class="om-code">
+          <div class="om-code-head">
+            <span>${block.lang || 'code'}</span>
+            <button
+              type="button"
+              class="om-code-copy"
+              data-action="copy-code"
+              aria-label="Copy code block"
+              @click=${() => void this.writeClipboard(block.text)}
+            >${icon('copy', 11)}<span>Copy</span></button>
+          </div>
+          <pre><code>${block.text}</code></pre>
+        </div>
+      `;
+    }
+    if (block.type === 'list') {
+      return html`
+        <ul class="om-md-list">
+          ${block.items.map(item => html`<li>${this.#renderInline(item)}</li>`)}
+        </ul>
+      `;
+    }
+    if (block.type === 'heading') {
+      return html`<h4 class="om-md-heading">${this.#renderInline(block.text)}</h4>`;
+    }
+    return html`<p class="om-md-para">${this.#renderInline(block.text)}</p>`;
+  }
+
+  renderTimelineEntry(entry, message) {
+    if (!entry || typeof entry !== 'object') return nothing;
+    if (entry.kind === 'reasoning') {
+      const text = String(entry.text ?? '');
+      const streaming = entry.status === 'streaming' && Boolean(message.streaming);
+      if (!text.trim() && !streaming) return nothing;
+      return html`
+        <div class=${classMap({ 'om-tl-entry': true, 'om-tl-reasoning': true, streaming })}>
+          <div class="om-tl-head">
+            <span class="om-tl-icon">
+              ${streaming
+                ? html`<span class="om-spin">${icon('loader-2', 12)}</span>`
+                : icon('sparkles', 12)}
+            </span>
+            <span class="om-tl-label">${streaming ? 'Thinking' : 'Thought'}</span>
+          </div>
+          ${text
+            ? html`<div class="om-tl-text">${text}${streaming
+                ? html`<span class="om-caret" aria-hidden="true"></span>`
+                : nothing}</div>`
+            : nothing}
+        </div>
+      `;
+    }
+    if (entry.kind === 'tool') {
+      const tool = toolPresentation(entry.name);
+      const status = ['running', 'success', 'failed', 'stopped'].includes(entry.status)
+        ? entry.status
+        : 'running';
+      const detail = String(entry.detail ?? '');
+      const input = String(entry.input ?? '');
+      const output = String(entry.output ?? '');
+      const error = String(entry.error ?? '');
+      return html`
+        <div class=${classMap({ 'om-tl-entry': true, 'om-tl-tool': true, [status]: true })}>
+          <div class="om-tl-tool-head">
+            <span class="om-tl-tool-icon">${icon(tool.icon, 12)}</span>
+            <b class="om-tl-tool-label">${tool.label}</b>
+            ${detail ? html`<code class="om-tl-tool-detail">${detail}</code>` : nothing}
+            <span class="om-tl-tool-status" aria-label=${`Tool ${status}`}>
+              ${status === 'running'
+                ? html`<span class="om-spin">${icon('loader-2', 12)}</span>`
+                : status === 'success'
+                  ? icon('check', 12)
+                  : status === 'failed'
+                    ? icon('alert-triangle', 12)
+                    : icon('circle-minus', 12)}
+            </span>
+          </div>
+          ${error
+            ? html`<div class="om-tl-tool-error">${error}</div>`
+            : status === 'failed'
+              ? html`<div class="om-tl-tool-error">Tool failed.</div>`
+              : nothing}
+          ${input || output
+            ? html`
+                <details class="om-tl-tool-details">
+                  <summary>${input && output ? 'Input & output' : output ? 'Output' : 'Input'}</summary>
+                  ${input
+                    ? html`<div class="om-tl-tool-section"><span>Input</span><pre>${input}</pre></div>`
+                    : nothing}
+                  ${output
+                    ? html`<div class="om-tl-tool-section"><span>Output</span><pre>${output}</pre></div>`
+                    : nothing}
+                </details>
+              `
+            : nothing}
+        </div>
+      `;
+    }
+    if (entry.kind === 'text') {
+      const blocks = parseBlocks(String(entry.text ?? ''));
+      const streaming = entry.status === 'streaming' && Boolean(message.streaming);
+      if (!blocks.length && !streaming) return nothing;
+      return html`
+        <div class="om-tl-entry om-tl-text om-md">
+          ${blocks.map(block => this.#renderBlock(block))}${streaming
+            ? html`<span class="om-caret" aria-hidden="true"></span>`
+            : nothing}
+        </div>
+      `;
+    }
+    return nothing;
+  }
+
   messageView(message) {
     const text = String(message.text ?? '');
     if (message.role === 'user') {
@@ -2669,10 +2914,22 @@ export class OrbitOmnibar extends OrbitElement {
       `;
     }
     if (message.role !== 'assistant') return nothing;
-    const tokens = this.#streamTokens(text);
     const bullets = Array.isArray(message.bullets) ? message.bullets.filter(Boolean) : [];
+    const timeline = Array.isArray(message.timeline) ? message.timeline : [];
+    const timelineHasText = timeline.some(
+      entry => entry?.kind === 'text' && String(entry.text ?? '').trim(),
+    );
+    const blocks = timelineHasText ? [] : parseBlocks(text);
     const notice = String(message.notice || '').trim();
-    if (!tokens.length && !bullets.length && !notice) return nothing;
+    const index = this.messages.findIndex(item => item.id === message.id);
+    const canRetry =
+      !message.streaming &&
+      !this.busy &&
+      Array.isArray(message.sources) &&
+      message.sources.length > 0 &&
+      index > 0 &&
+      this.messages.slice(0, index).some(item => item.role === 'user');
+    if (!blocks.length && !bullets.length && !notice && !timeline.length) return nothing;
     return html`
       <div
         class=${classMap({
@@ -2689,26 +2946,53 @@ export class OrbitOmnibar extends OrbitElement {
               </div>
             `
           : nothing}
-        ${tokens.length
+        ${timeline.length
           ? html`
-              <div class="om-msg-text">
-                ${repeat(
-                  tokens,
-                  (_token, index) => index,
-                  token => html`<span class="om-token">${token}</span>`,
-                )}${message.streaming ? html`<span class="om-caret" aria-hidden="true"></span>` : nothing}
+              <div class="om-timeline" aria-label="Agent timeline">
+                ${timeline.map(entry => this.renderTimelineEntry(entry, message))}
+              </div>
+            `
+          : nothing}
+        ${blocks.length
+          ? html`
+              <div class="om-msg-text om-md">
+                ${blocks.map(block => this.#renderBlock(block))}${message.streaming && !timeline.length
+                  ? html`<span class="om-caret" aria-hidden="true"></span>`
+                  : nothing}
               </div>
             `
           : nothing}
         ${bullets.length
           ? html`
               <ul class="om-msg-bullets">
-                ${repeat(
-                  bullets,
-                  (_item, index) => index,
-                  item => html`<li>${item}</li>`,
-                )}
+                ${bullets.map(item => html`<li>${item}</li>`)}
               </ul>
+            `
+          : nothing}
+        ${!message.streaming && (text.trim() || bullets.length)
+          ? html`
+              <div class="om-msg-actions">
+                <button
+                  type="button"
+                  class="om-msg-action"
+                  data-action="copy-reply"
+                  aria-label="Copy reply"
+                  title="Copy reply"
+                  @click=${() => void this.writeClipboard(replyText(message))}
+                >${icon('copy', 12)}</button>
+                ${canRetry
+                  ? html`
+                      <button
+                        type="button"
+                        class="om-msg-action"
+                        data-action="retry-reply"
+                        aria-label="Ask again"
+                        title="Ask again"
+                        @click=${() => void this.retryMessage(message.id)}
+                      >${icon('refresh', 12)}</button>
+                    `
+                  : nothing}
+              </div>
             `
           : nothing}
       </div>
@@ -2769,25 +3053,33 @@ export class OrbitOmnibar extends OrbitElement {
   renderActiveSuggestions() {
     const items = this.suggestions;
     if (!items.length) return nothing;
+    const active = this.activeIndex >= 0 && this.activeIndex < items.length ? this.activeIndex : -1;
+    const term = this.#searchTerm();
     return html`
-      <div class="omnibar-suggest active" aria-label="Suggestions">
-        ${repeat(
-          items,
-          item => item.id,
-          item => html`
-            <button type="button" class="om-match" data-suggest=${item.id} @click=${() => item.action()}>
+      <div class="omnibar-suggest active" id="omnibar-suggestions" role="listbox" aria-label="Suggestions">
+        ${items.map(
+          (item, index) => html`
+            <button
+              type="button"
+              id=${`om-suggest-${index}`}
+              role="option"
+              class=${classMap({ 'om-match': true, active: index === active })}
+              aria-selected=${index === active ? 'true' : 'false'}
+              data-suggest=${item.id}
+              @click=${() => this.#runSuggestion(item)}
+            >
               <span class="om-match-icon" style=${`--app-color:${item.color}`}>${icon(item.icon, 15)}</span>
-              <span><b>${item.label}</b><small>${item.detail}</small></span>
+              <span>
+                <b>${highlightParts(item.label, term).map(part =>
+                  part.hit ? html`<mark>${part.text}</mark>` : part.text,
+                )}</b>
+                <small>${item.detail}</small>
+              </span>
             </button>
           `,
         )}
       </div>
     `;
-  }
-
-  renderSuggestions() {
-    if (!this.draft.trim()) return this.renderPromptSuggestions();
-    return this.renderActiveSuggestions();
   }
 
   renderStageSuggestions() {
@@ -2813,37 +3105,28 @@ export class OrbitOmnibar extends OrbitElement {
       message =>
         message.role === 'assistant' && message.streaming && String(message.text || '').trim(),
     );
+    const hasActiveTimeline = this.messages.some(
+      message =>
+        message.role === 'assistant' &&
+        message.streaming &&
+        Array.isArray(message.timeline) &&
+        message.timeline.some(entry => entry?.status === 'streaming' || entry?.status === 'running'),
+    );
     return html`
       <div class="omnibar-thread">
-        <div class="om-thread-head">
-          <span class="om-kicker">${icon('sparkles', 11)} ORBIT</span>
-          <div class="om-thread-tools">
-            ${this.messages.length
-              ? html`
-                  <button
-                    type="button"
-                    class="om-thread-tool"
-                    data-action="clear-thread"
-                    aria-label="Clear conversation"
-                    @click=${() => this.clearThread()}
-                  >${icon('trash', 13)}</button>
-                `
-              : nothing}
-            <button
-              type="button"
-              class="om-thread-tool om-thread-close"
-              data-action="close-thread"
-              aria-label="Close conversation"
-              @click=${() => this.closeThread()}
-            >${icon('x', 14)}</button>
-          </div>
-        </div>
-        <div class="om-thread-scroll" ${ref(element => { this.#thread = element; })}>
+        <div
+          class="om-thread-scroll"
+          @scroll=${this.#onThreadScroll}
+          ${ref(element => { this.#thread = element; })}
+        >
           ${showExamples
             ? html`
                 <div class="om-greeting">
                   <h3>Ask, open, message or call.</h3>
                   <p>Grounded in what is on this device.</p>
+                  <p class="om-hint">
+                    <kbd>↑</kbd><kbd>↓</kbd> choose · <kbd>Enter</kbd> run · <kbd>Esc</kbd> stop or close
+                  </p>
                   <div class="om-suggest">
                     ${EXAMPLES.map(
                       example => html`
@@ -2875,11 +3158,22 @@ export class OrbitOmnibar extends OrbitElement {
             message => message.id,
             message => this.messageView(message),
           )}
-          ${this.busy && !hasStreamingText
+          ${this.busy && !hasStreamingText && !hasActiveTimeline
             ? html`<div class="om-thinking"><span class="om-spin">${icon('loader-2', 14)}</span> ${this.busyLabel || 'Asking OpenCode…'}</div>`
             : nothing}
           ${this.renderActiveSuggestions()}
         </div>
+        ${this.showJump
+          ? html`
+              <button
+                type="button"
+                class="om-jump"
+                data-action="jump-latest"
+                aria-label="Jump to latest message"
+                @click=${() => this.#jumpToLatest()}
+              >${icon('chevron-down', 14)}</button>
+            `
+          : nothing}
       </div>
     `;
   }
@@ -2948,6 +3242,9 @@ export class OrbitOmnibar extends OrbitElement {
           opacity: String(Math.max(0.3, 1 - this.dragY / 260)),
         })
       : styleMap({});
+    const inputSuggestions = this.suggestions;
+    const activeSuggestion =
+      this.activeIndex >= 0 && this.activeIndex < inputSuggestions.length ? this.activeIndex : -1;
 
     return html`
       <section
@@ -3006,7 +3303,14 @@ export class OrbitOmnibar extends OrbitElement {
                 autocapitalize="off"
                 spellcheck="false"
                 data-role="omnibar-input"
+                role="combobox"
                 aria-label="Omnibar"
+                aria-autocomplete="list"
+                aria-controls="omnibar-suggestions"
+                aria-expanded=${inputSuggestions.length ? 'true' : 'false'}
+                aria-activedescendant=${ifDefined(
+                  activeSuggestion >= 0 ? `om-suggest-${activeSuggestion}` : undefined,
+                )}
                 placeholder="Ask, open, message, call…"
                 .value=${live(this.draft)}
                 @pointerdown=${event => {
@@ -3020,6 +3324,8 @@ export class OrbitOmnibar extends OrbitElement {
                 }}
                 @input=${event => {
                   this.draft = event.target.value;
+                  this.activeIndex = -1;
+                  this.#historyCursor = -1;
                   this.#saveSelection();
                   if (!this.open) {
                     this.open = true;
@@ -3042,6 +3348,7 @@ export class OrbitOmnibar extends OrbitElement {
                   }
                 }}
                 @keydown=${event => {
+                  if (event.isComposing) return;
                   if (event.key === 'Escape') {
                     event.preventDefault();
                     event.stopPropagation();
@@ -3049,10 +3356,40 @@ export class OrbitOmnibar extends OrbitElement {
                     else if (this.popup) this.closeKeyPopup();
                     else if (this.panel) this.panel = '';
                     else this.#dismiss();
-                  } else if (event.key === 'Enter') {
+                    return;
+                  }
+                  if (event.altKey || event.ctrlKey || event.metaKey) return;
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    const items = this.suggestions;
+                    const step = event.key === 'ArrowDown' ? 1 : -1;
+                    if (items.length) {
+                      event.preventDefault();
+                      const current = this.activeIndex >= items.length ? -1 : this.activeIndex;
+                      let next = current + step;
+                      if (next >= items.length) next = -1;
+                      if (next < -1) next = items.length - 1;
+                      this.activeIndex = next;
+                      this.#scrollActiveSuggestion();
+                    } else if (this.#recallAsk(step)) {
+                      event.preventDefault();
+                    }
+                    return;
+                  }
+                  if (event.key === 'Tab' && !event.shiftKey) {
+                    const items = this.suggestions;
+                    if (!items.length) return;
+                    event.preventDefault();
+                    const chosen = items[this.activeIndex] || items[0];
+                    if (chosen) this.#runSuggestion(chosen);
+                    return;
+                  }
+                  if (event.key === 'Enter') {
                     event.preventDefault();
                     event.stopPropagation();
-                    this.submit();
+                    const items = this.suggestions;
+                    const chosen = this.activeIndex >= 0 ? items[this.activeIndex] : null;
+                    if (chosen) this.#runSuggestion(chosen);
+                    else this.submit();
                   }
                 }}
               />
@@ -3064,14 +3401,27 @@ export class OrbitOmnibar extends OrbitElement {
                 aria-pressed=${this.osk ? 'true' : 'false'}
                 @click=${() => this.toggleOsk()}
               >${icon('keyboard', 16)}</button>
-              <button
-                type="button"
-                class="omnibar-send"
-                data-action="send"
-                aria-label="Send"
-                ?disabled=${this.busy || !this.draft.trim()}
-                @click=${() => this.submit()}
-              >${icon('arrow-up', 16)}</button>
+              ${this.busy
+                ? html`
+                    <button
+                      type="button"
+                      class="omnibar-send stop"
+                      data-action="stop"
+                      aria-label="Stop reply"
+                      title="Stop reply (Esc)"
+                      @click=${() => this.stop()}
+                    >${icon('player-stop', 14)}</button>
+                  `
+                : html`
+                    <button
+                      type="button"
+                      class="omnibar-send"
+                      data-action="send"
+                      aria-label="Send"
+                      ?disabled=${!this.draft.trim()}
+                      @click=${() => this.submit()}
+                    >${icon('arrow-up', 16)}</button>
+                  `}
             </div>
             ${this.osk
               ? html`
@@ -3116,11 +3466,12 @@ export class OrbitOmnibar extends OrbitElement {
 
         <button
           type="button"
-          class="omnibar-restore"
+          class=${classMap({ 'omnibar-restore': true, busy: this.busy })}
           data-action="restore"
-          aria-label="Show omnibar"
+          aria-label=${this.busy ? 'Show omnibar — reply in progress' : 'Show omnibar'}
           @click=${() => this.restore()}
-        >${icon('sparkles', 13)} <span>Ask</span></button>
+        >${icon(this.busy ? 'loader-2' : 'sparkles', 13)} <span>${this.busy ? 'Working…' : 'Ask'}</span></button>
+        <div class="om-sr" role="status" aria-live="polite" aria-atomic="true">${this.status}</div>
         ${this.renderKeyPopup()}
         ${this.renderMenu()}
       </section>

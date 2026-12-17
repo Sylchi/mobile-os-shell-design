@@ -215,7 +215,14 @@ export function parseBlocks(text) {
 
 /** Flatten a reply (text + bullets) into the markdown source we persist/copy. */
 export function replyText(message) {
-  const text = String(message?.text ?? '').trim();
+  let text = String(message?.text ?? '').trim();
+  if (!text && Array.isArray(message?.timeline)) {
+    text = message.timeline
+      .filter(entry => entry?.kind === 'text')
+      .map(entry => String(entry.text ?? '').trim())
+      .filter(Boolean)
+      .join('\n\n');
+  }
   const bullets = Array.isArray(message?.bullets) ? message.bullets.filter(Boolean) : [];
   const parts = [];
   if (text) parts.push(text);

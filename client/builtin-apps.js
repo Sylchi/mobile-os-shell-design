@@ -5,13 +5,32 @@ import {
   accent,
   allowNotifications,
   clockAlarms,
+  earthBrightness,
+  earthSpin,
+  earthView,
+  omnibarOpacity,
   reduceMotion,
+  resetEarthView,
   screenTimeout,
+  setEarthBrightness,
+  setEarthSpin,
+  setEarthView,
+  setOmnibarOpacity,
   setToggleValue,
   showLockNotifications,
   themeLight,
   toggles,
+  zoomEarth,
 } from './stores/settings.js';
+import {
+  EARTH_BRIGHTNESS_MAX,
+  EARTH_BRIGHTNESS_MIN,
+  EARTH_ZOOM_MAX,
+  EARTH_ZOOM_MIN,
+  EARTH_ZOOM_STEP,
+  clampEarthBrightness,
+  normalizeEarthView,
+} from './lib/planet-view.js';
 import {
   applyBrightness,
   bluetoothState,
@@ -377,6 +396,10 @@ export class SettingsApp extends OrbitElement {
     this.subscribeStore(toggles);
     this.subscribeStore(themeLight);
     this.subscribeStore(accent);
+    this.subscribeStore(omnibarOpacity);
+    this.subscribeStore(earthBrightness);
+    this.subscribeStore(earthSpin);
+    this.subscribeStore(earthView);
     this.subscribeStore(brightness);
     this.subscribeStore(stats);
     this.subscribeStore(systemInfo);
@@ -974,6 +997,13 @@ export class SettingsApp extends OrbitElement {
       `;
     }
     if (view.startsWith('Wallpaper')) {
+      const opacity = Math.max(0, Math.min(80, Number(omnibarOpacity.get()) || 0));
+      const earth = clampEarthBrightness(earthBrightness.get());
+      const spinning = Boolean(earthSpin.get());
+      const held = Boolean(reduceMotion.get());
+      const planet = normalizeEarthView(earthView.get());
+      const zoomedOut = planet.zoom <= EARTH_ZOOM_MIN + 0.001;
+      const zoomedIn = planet.zoom >= EARTH_ZOOM_MAX - 0.001;
       return html`
         <div class="wallpaper-options">
           <orbit-wallpaper
@@ -981,6 +1011,13 @@ export class SettingsApp extends OrbitElement {
             .accent=${accent.get()}
             .light=${themeLight.get()}
             .preview=${true}
+            .brightness=${earth}
+            .spin=${spinning}
+            .yaw=${planet.yaw}
+            .pitch=${planet.pitch}
+            .zoom=${planet.zoom}
+            .interactive=${true}
+            @orbit-planet-view=${event => setEarthView(event.detail)}
           ></orbit-wallpaper>
           ${[
             ['Sea glass', '#73b9a2'],
@@ -989,6 +1026,58 @@ export class SettingsApp extends OrbitElement {
           ].map(
             ([label, color]) => html`<button class="accent-option" @click=${() => accent.set(color)}>${label}</button>`,
           )}
+        </div>
+        <div class="setting-card">
+          <div class="setting-line"><span>Earth brightness</span><span>${earth}%</span></div>
+          <input
+            aria-label="Earth brightness"
+            class="range-control"
+            type="range"
+            min=${EARTH_BRIGHTNESS_MIN}
+            max=${EARTH_BRIGHTNESS_MAX}
+            step="5"
+            .value=${String(earth)}
+            @input=${event => setEarthBrightness(event.target.value)}
+          />
+          <p class="setting-help">
+            Dims the globe behind widgets and replies. Drag the preview to rotate; scroll or pinch
+            to zoom. The home globe also dims while a conversation is open.
+          </p>
+          ${this.settingToggle('Auto-rotate globe', spinning, () => setEarthSpin(!spinning), {
+            detail: reduceMotion.get()
+              ? 'Reduced motion keeps the globe still until it is turned off.'
+              : 'Pause or resume the planet spin.',
+            status: held ? 'Held' : spinning ? 'Spinning' : 'Paused',
+          })}
+          <div class="planet-setting-actions">
+            <button
+              type="button"
+              ?disabled=${zoomedOut}
+              @click=${() => zoomEarth(-EARTH_ZOOM_STEP)}
+            >${icon('circle-minus', 14)} Zoom out</button>
+            <button
+              type="button"
+              ?disabled=${zoomedIn}
+              @click=${() => zoomEarth(EARTH_ZOOM_STEP)}
+            >${icon('plus', 14)} Zoom in</button>
+            <button type="button" @click=${() => resetEarthView()}>
+              ${icon('rotate-clockwise', 14)} Reset view
+            </button>
+          </div>
+        </div>
+        <div class="setting-card">
+          <div class="setting-line"><span>Omnibar opacity</span><span>${opacity}%</span></div>
+          <input
+            aria-label="Omnibar opacity"
+            class="range-control"
+            type="range"
+            min="0"
+            max="80"
+            step="1"
+            .value=${String(opacity)}
+            @input=${event => setOmnibarOpacity(event.target.value)}
+          />
+          <p class="setting-help">Tint behind the omnibar and its replies. 0% is fully clear.</p>
         </div>
         <div class="wallpaper-switcher">
           <div class="section-label">GLOBE SHADER</div>
@@ -1135,7 +1224,7 @@ export class SettingsApp extends OrbitElement {
       'Network & internet': 'Choose a Wi-Fi network and control airplane mode.',
       'Connected devices': 'Pair, connect and remove Bluetooth devices.',
       'Display & brightness': 'Dark theme and screen brightness.',
-      'Wallpaper & style': 'Globe shader and accent color.',
+      'Wallpaper & style': 'Globe shader, accent color and omnibar tint.',
       Notifications: 'Control alerts, do not disturb and lock-screen previews.',
       Battery: 'Power source and battery charge reported by the host.',
       Storage: 'What is stored in MongoDB and the local mirror.',
