@@ -117,6 +117,21 @@ const DEFAULT_ISSUES = [
     priority: 'high',
     status: 'done',
   }),
+  seedIssue({
+    id: 'issue-omnibar-context-rail',
+    title: 'Omnibar surface could not switch between chat and app contexts',
+    detail:
+      'Added a row of chat heads in the omnibar layer that toggles visibility between the Orbit thread and live app panes in the same container; recent/default app ordering lives in client/lib/omnibar-contexts.js and the busy label moved into the rail.',
+    status: 'done',
+  }),
+  seedIssue({
+    id: 'issue-window-orbit-tools',
+    title: 'No scriptable window tools for settings, screenshots or chained actions',
+    detail:
+      'Installed window.orbit (client/lib/orbit-tools.js) with validated settings/apps/omnibar/UI/device tools, state snapshots, CDP screenshots and sequential chain/run helpers usable from Console and DevTools. Also collapsed consecutive tool runs, capped thinking to a scrollable five-line window, and matched app-pane background fades to the Orbit thread.',
+    priority: 'high',
+    status: 'done',
+  }),
 ];
 
 const seedGoal = ({ id, title, current, target, unit = 'tasks' }) => ({
@@ -133,8 +148,8 @@ const DEFAULT_PROGRESS_GOALS = [
   seedGoal({
     id: 'goal-omnibar-interaction',
     title: 'Omnibar interaction and persistence',
-    current: 7,
-    target: 7,
+    current: 8,
+    target: 8,
   }),
   seedGoal({
     id: 'goal-omnibar-appearance',

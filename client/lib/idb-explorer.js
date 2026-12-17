@@ -24,7 +24,7 @@ const DATABASES = [
   {
     id: 'browser',
     label: 'orbit-browser',
-    detail: 'Static shell data: kv, documents, events, files, services',
+    detail: 'Static shell data: kv, documents, events, files, services, site source',
     available: browserDbAvailable,
     open: openBrowserDb,
     stores: Object.values(STORES),

@@ -16,6 +16,13 @@
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import {
+  SITE_MAX_FILE_BYTES,
+  SITE_SOURCE_FILE,
+  buildSourceSnapshot,
+  isSiteTextPath,
+  parseRepoSpec,
+} from '../client/lib/site-source-core.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = path.resolve(root, process.argv[2] || process.env.STATIC_OUT_DIR || 'dist');
@@ -75,11 +82,52 @@ function injectMeta(html, name, value) {
 html = injectMeta(html, 'orbit-relay-url', process.env.ORBIT_RELAY_URL);
 html = injectMeta(html, 'orbit-cdp-url', process.env.ORBIT_CDP_URL);
 html = injectMeta(html, 'orbit-host-url', process.env.ORBIT_HOST_URL);
+const repoSpec = parseRepoSpec(process.env.ORBIT_GITHUB_REPO || '');
+if (repoSpec) {
+  const branch = String(process.env.ORBIT_GITHUB_BRANCH || repoSpec.branch || 'main').trim();
+  html = injectMeta(html, 'orbit-github-repo', `${repoSpec.owner}/${repoSpec.repo}@${branch}`);
+}
 await writeFile(indexPath, html);
 
 // GitHub Pages should serve the tree as-is; `.nojekyll` also keeps directories
 // whose names start with an underscore.
 await writeFile(path.join(outDir, '.nojekyll'), '');
 
+// Ship the un-injected repository source as one snapshot so a deployed static
+// site can bootstrap its own HTML/CSS/JS into IndexedDB and edit it in place.
+async function sourceFiles(dir, prefix, out) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.name || entry.name.startsWith('.')) continue;
+    const full = path.join(dir, entry.name);
+    const repoPath = `${prefix}${entry.name}`;
+    if (entry.isDirectory()) {
+      await sourceFiles(full, `${repoPath}/`, out);
+      continue;
+    }
+    if (!entry.isFile() || !isSiteTextPath(entry.name) || repoPath === 'public/site-source.json') continue;
+    const bytes = await readFile(full);
+    if (bytes.length > SITE_MAX_FILE_BYTES) continue;
+    out.push({ repoPath, content: bytes.toString('utf8') });
+  }
+  return out;
+}
+const source = [];
+await sourceFiles(publicDir, 'public/', source);
+await sourceFiles(clientDir, 'client/', source);
+const snapshot = buildSourceSnapshot(source, {
+  source: 'server',
+  meta: repoSpec
+    ? {
+        owner: repoSpec.owner,
+        repo: repoSpec.repo,
+        branch: String(process.env.ORBIT_GITHUB_BRANCH || repoSpec.branch || 'main').trim(),
+      }
+    : {},
+});
+await writeFile(path.join(outDir, SITE_SOURCE_FILE), JSON.stringify(snapshot));
+
 const files = await countFiles(outDir);
-console.log(`Static shell written to ${outDir} (${files} files)`);
+console.log(
+  `Static shell written to ${outDir} (${files} files, ${snapshot.files.length} source files in ${SITE_SOURCE_FILE})`,
+);

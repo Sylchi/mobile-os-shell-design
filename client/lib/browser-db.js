@@ -16,7 +16,7 @@
  */
 
 const DB_NAME = 'orbit-browser';
-const DB_VERSION = 2;
+const DB_VERSION = 4;
 
 export const STORES = {
   kv: 'kv',
@@ -25,6 +25,16 @@ export const STORES = {
   fsNodes: 'fs_nodes',
   fsRevisions: 'fs_revisions',
   services: 'services',
+  siteFiles: 'site_files',
+  siteReleases: 'site_releases',
+  authCredentials: 'auth_credentials',
+  authChallenges: 'auth_challenges',
+  authSessions: 'auth_sessions',
+  authPolicy: 'auth_policy',
+  vault: 'vault',
+  state: 'state_cache',
+  outbox: 'outbox',
+  pages: 'pages',
 };
 
 const AUTO_INCREMENT = new Set([STORES.events, STORES.fsRevisions]);
@@ -35,6 +45,16 @@ const KEY_PATHS = {
   [STORES.fsNodes]: 'path',
   [STORES.fsRevisions]: 'id',
   [STORES.services]: 'id',
+  [STORES.siteFiles]: 'path',
+  [STORES.siteReleases]: 'id',
+  [STORES.authCredentials]: 'id',
+  [STORES.authChallenges]: 'id',
+  [STORES.authSessions]: 'id',
+  [STORES.authPolicy]: 'id',
+  [STORES.vault]: 'key',
+  [STORES.state]: 'key',
+  [STORES.outbox]: 'key',
+  [STORES.pages]: 'url',
 };
 
 export function browserDbAvailable() {
@@ -73,6 +93,26 @@ export function openBrowserDb() {
         }
         if (!db.objectStoreNames.contains(STORES.services)) {
           db.createObjectStore(STORES.services, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORES.siteFiles)) {
+          db.createObjectStore(STORES.siteFiles, { keyPath: 'path' });
+        }
+        if (!db.objectStoreNames.contains(STORES.siteReleases)) {
+          db.createObjectStore(STORES.siteReleases, { keyPath: 'id' });
+        }
+        for (const name of [
+          STORES.authCredentials,
+          STORES.authChallenges,
+          STORES.authSessions,
+          STORES.authPolicy,
+          STORES.vault,
+          STORES.state,
+          STORES.outbox,
+          STORES.pages,
+        ]) {
+          if (!db.objectStoreNames.contains(name)) {
+            db.createObjectStore(name, { keyPath: KEY_PATHS[name] });
+          }
         }
       };
       request.onsuccess = () => {

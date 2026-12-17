@@ -23,7 +23,6 @@ import {
   addEndpoint,
   callEntity,
   createEntityFromCard,
-  migrateLegacyContacts,
   parseCardInput,
   refreshReach,
   removeEndpoint,
@@ -35,6 +34,7 @@ import {
   enable as enableOrbit,
   forgetIdentity,
   hangup,
+  loadDoorbell,
   profile,
   refreshCard,
   shortId,
@@ -169,6 +169,10 @@ export class PeopleApp extends OrbitElement {
       if (call?.callId && !ENDED.includes(call.state)) hangup(call.callId);
     });
     this.refreshIdentity();
+    void loadDoorbell().then(() => {
+      this.refreshIdentity();
+      this.requestUpdate();
+    });
     void this.loadAll().then(() => {
       this.restoreCall();
       void refreshReach().catch(() => {});
@@ -186,7 +190,6 @@ export class PeopleApp extends OrbitElement {
       this.requestUpdate();
     }
     try {
-      await migrateLegacyContacts().catch(() => {});
       const [entities, contactsPage, inboxPage] = await Promise.all([
         getEntities(),
         getContactsPage({ limit: 1000 }),
@@ -210,6 +213,51 @@ export class PeopleApp extends OrbitElement {
     }
     this.loading = false;
     this.requestUpdate();
+  }
+
+  /* ------------------------------------------------------------- router */
+
+  /** Select a person/contact or focus their composer when routed from the omnibar. */
+  async applyAction(action) {
+    const spec = typeof action === 'string' ? { type: action } : action || {};
+    await this.loadAll(true);
+    if (spec.threadId) {
+      const item = this.otherConversations.find(thread => thread.threadId === String(spec.threadId));
+      if (item) {
+        this.selectConversation(item);
+        await this.updateComplete;
+        return true;
+      }
+    }
+    if (spec.entityId) {
+      const person = this.people.find(
+        item => item.type === 'entity' && item.entityId === String(spec.entityId),
+      );
+      if (person) {
+        this.selectPerson(person);
+        await this.updateComplete;
+        if (spec.type === 'message' && (person.entity?.endpoints?.length ?? 0) > 0) {
+          this.focusComposer();
+        }
+        return true;
+      }
+    }
+    if (spec.contactId) {
+      const person = this.people.find(
+        item => item.type === 'contact' && item.contactId === String(spec.contactId),
+      );
+      if (person) {
+        this.selectPerson(person);
+        await this.updateComplete;
+        return true;
+      }
+    }
+    if (spec.type === 'list') {
+      this.clearSelectionState();
+      this.requestUpdate();
+      return true;
+    }
+    return false;
   }
 
   onReach(detail) {
@@ -647,13 +695,13 @@ export class PeopleApp extends OrbitElement {
     this.requestUpdate();
   }
 
-  resetIdentity() {
+  async resetIdentity() {
     if (!this.confirmReset) {
       this.confirmReset = true;
       this.requestUpdate();
       return;
     }
-    forgetIdentity();
+    await forgetIdentity();
     this.confirmReset = false;
     this.showCard = false;
     this.detailsOpen = false;

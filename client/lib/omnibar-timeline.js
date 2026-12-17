@@ -78,6 +78,61 @@ function sameEntry(left, right) {
  * Returns the original array when nothing meaningful changed so Lit can skip
  * a render, and never mutates existing entries.
  */
+/**
+ * Collapse runs of consecutive tool entries into one group so a chain of tool
+ * calls can hide its individual titles behind a single collapsible summary.
+ * Non-tool entries keep their original order and identity.
+ */
+export function groupTimeline(entries) {
+  const groups = [];
+  let run = [];
+  const flush = () => {
+    if (!run.length) return;
+    if (run.length === 1) {
+      const entry = run[0];
+      groups.push({ type: 'entry', id: `entry:${entry.id ?? groups.length}`, entry });
+    } else {
+      groups.push({ type: 'tools', id: `tools:${run[0].id ?? groups.length}`, entries: run });
+    }
+    run = [];
+  };
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (entry && typeof entry === 'object' && entry.kind === 'tool') {
+      run.push(entry);
+      continue;
+    }
+    flush();
+    if (entry && typeof entry === 'object') {
+      groups.push({ type: 'entry', id: `entry:${entry.id ?? groups.length}`, entry });
+    }
+  }
+  flush();
+  return groups;
+}
+
+/** Label, distinct tool names and status for a collapsed tool group header. */
+export function toolGroupSummary(entries) {
+  const tools = Array.isArray(entries)
+    ? entries.filter(entry => entry && typeof entry === 'object')
+    : [];
+  const labels = [];
+  for (const entry of tools) {
+    const { label } = toolPresentation(entry.name);
+    if (!labels.includes(label)) labels.push(label);
+  }
+  const running = [...tools].reverse().find(entry => entry.status === 'running') ?? null;
+  let status = 'success';
+  if (running) status = 'running';
+  else if (tools.some(entry => entry.status === 'failed')) status = 'failed';
+  else if (tools.some(entry => entry.status === 'stopped')) status = 'stopped';
+  return {
+    count: tools.length,
+    labels,
+    status,
+    detail: running ? String(running.detail ?? '') : '',
+  };
+}
+
 export function applyTimelineEvent(timeline, event) {
   const current = Array.isArray(timeline) ? timeline : [];
   if (!event || typeof event !== 'object') return current;

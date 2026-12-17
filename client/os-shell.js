@@ -65,19 +65,21 @@ import {
 import {
   getAuthStatus,
   lockShell,
-  readAuthHint,
+  registerPasskey,
   unlockWithPasskey,
+  webAuthnSupported,
 } from './lib/auth.js';
-import { localMirror } from './lib/store.js';
+import {
+  enable as enableOrbit,
+  initializeIdentity,
+  loadDoorbell,
+} from './lib/doorbell.js';
 import { issues, progressGoals } from './stores/trackers.js';
 import { goalPercent, goalProgress, issueProgress } from './lib/progress.js';
-import { readCachedState } from './lib/local-db.js';
-import { getOsStateRecord } from './lib/data-client.js';
 
 const DRAWER_CATEGORIES = ['All apps', 'Categories'];
 const CATEGORY_APPS = ['Communication', 'Productivity', 'Media', 'Utilities'];
 
-const LEGACY_FLOAT_KEY = 'orbit-floating-layout-v1';
 const FLOAT_KEY = 'floating-layout';
 const FLOAT_HOLD_MS = 2200;
 const FLOAT_MIN_WIDTH = 64;
@@ -113,12 +115,15 @@ export class OsShell extends OrbitElement {
   gestureCue = 'none';
   drawerCategory = 'All apps';
   noticeExpanded = null;
-  locked = false;
+  locked = true;
+  authReady = false;
   biometric = false;
   auth = null;
   authError = '';
   authBusy = false;
   unlockMethod = '';
+  setupName = '';
+  setupError = '';
   floating = {};
   activeFloat = '';
   floatArming = '';
@@ -175,7 +180,6 @@ export class OsShell extends OrbitElement {
       volume,
       volumeNote,
       busOnline,
-      localMirror,
       issues,
       progressGoals,
     ]) {
@@ -188,7 +192,6 @@ export class OsShell extends OrbitElement {
       }),
     );
     this.applyFloatingLayout(floatingLayout.get());
-    void this.migrateLegacyFloatingLayout();
     this.on(window, 'keydown', event => this.onKeydown(event));
     this.on(window, 'orbit-auth-changed', () => this.refreshAuth());
     this.on(window, 'resize', () => {
@@ -230,34 +233,43 @@ export class OsShell extends OrbitElement {
     this.refreshAuth();
   }
 
-  /* ------------------------------------------------------------- passkeys */
+  /* ------------------------------------------------------- identity gate */
 
   /**
-   * Read the passkey policy and decide whether the shell starts locked.
-   * A manual lock (the power button in the shade) is never undone by a refresh.
+   * The single entry gate. A page load starts locked: either this device has
+   * no grant yet (onboarding) or the user must assert the stored passkey.
    */
   async refreshAuth() {
+    await loadDoorbell().catch(() => undefined);
     try {
       const status = await getAuthStatus();
-      const wasManuallyLocked = this.locked;
       this.auth = status;
-      this.locked = Boolean(wasManuallyLocked || (status.requireUnlock && !status.unlocked));
-    } catch {
+      this.locked = !status?.unlocked;
+    } catch (error) {
       this.auth = null;
-      // Offline boot: keep the lock if the last known policy required it and
-      // the last known session was not unlocked. The server re-checks later.
-      const hint = readAuthHint();
-      if (hint?.requireUnlock && !hint.unlocked) this.locked = true;
+      this.locked = true;
+      this.authError = error?.message || 'The identity store could not be read.';
+    } finally {
+      this.authReady = true;
+    }
+    if (this.locked) {
+      this.activeApp = null;
+      this.context = null;
+      this.surface = 'home';
+      this.quickPanel = '';
+      this.shadeExpanded = false;
     }
     this.requestUpdate();
   }
 
-  /** Lock immediately, then drop the server-side unlock session. */
+  /** Lock immediately and drop the in-memory entry session. */
   async lockDevice() {
     this.#authAbort?.abort();
     this.locked = true;
     this.authError = '';
     this.surface = 'home';
+    this.activeApp = null;
+    this.context = null;
     this.quickPanel = '';
     this.requestUpdate();
     await lockShell();
@@ -265,33 +277,15 @@ export class OsShell extends OrbitElement {
     this.requestUpdate();
   }
 
-  /**
-   * Unlock with a passkey, or the built-in demo when no passkey is enrolled
-   * yet. Both end in the same server session.
-   * @param {'platform'|'cross-platform'} method
-   */
+  /** Assert the stored passkey grant and enter the shell. */
   async unlock(method = 'platform') {
-    if (this.authBusy) return;
-    const passkeys = this.auth?.methods?.passkey === true || this.auth?.configured === true;
+    if (this.authBusy || !this.auth?.configured) return;
     this.authError = '';
     this.authBusy = true;
     this.biometric = true;
     this.unlockMethod = method === 'cross-platform' ? 'key' : 'passkey';
     this.#authAbort = new AbortController();
     this.requestUpdate();
-
-    if (!passkeys) {
-      this.#biometricTimer = window.setTimeout(() => {
-        this.#biometricTimer = null;
-        this.biometric = false;
-        this.authBusy = false;
-        this.unlockMethod = '';
-        this.locked = false;
-        this.requestUpdate();
-      }, 900);
-      return;
-    }
-
     try {
       await unlockWithPasskey({ attachment: method });
       this.locked = false;
@@ -315,6 +309,59 @@ export class OsShell extends OrbitElement {
 
   unlockWithSecurityKey() {
     return this.unlock('cross-platform');
+  }
+
+  /** Onboarding: sign the first passkey grant and create the local identity. */
+  async createGrant(method = 'platform') {
+    if (this.authBusy) return;
+    const name = String(this.setupName || '').trim();
+    if (!name) {
+      this.setupError = 'Enter your name first.';
+      this.requestUpdate();
+      return;
+    }
+    if (!webAuthnSupported()) {
+      this.setupError = 'This browser does not expose WebAuthn. Open the shell at http://localhost or over HTTPS.';
+      this.requestUpdate();
+      return;
+    }
+    this.setupError = '';
+    this.authError = '';
+    this.authBusy = true;
+    this.biometric = true;
+    this.unlockMethod = method === 'cross-platform' ? 'key' : 'passkey';
+    this.#authAbort = new AbortController();
+    this.requestUpdate();
+    try {
+      await registerPasskey({
+        label: method === 'platform' ? 'This device' : 'Security key',
+        attachment: method,
+      });
+      await initializeIdentity(name);
+      try {
+        await enableOrbit(name);
+      } catch {
+        // The passkey grant and identity exist even when push is unavailable.
+      }
+      try {
+        this.auth = await getAuthStatus();
+      } catch {
+        this.auth = { ...(this.auth ?? {}), configured: true, unlocked: true };
+      }
+      this.locked = false;
+      this.authError = '';
+      this.setupError = '';
+      this.setupName = '';
+      window.dispatchEvent(new CustomEvent('orbit-identity-changed'));
+    } catch (error) {
+      this.setupError = error?.message || 'The passkey grant could not be created.';
+    } finally {
+      this.biometric = false;
+      this.authBusy = false;
+      this.unlockMethod = '';
+      this.#authAbort = null;
+      this.requestUpdate();
+    }
   }
 
   updated() {
@@ -531,62 +578,6 @@ export class OsShell extends OrbitElement {
     this.#floatZ = maxZ;
     if (this.activeFloat && !next[this.activeFloat]) this.activeFloat = '';
     this.requestUpdate();
-  }
-
-  /**
-   * Layout now lives in the durable state atom (IndexedDB mirror + /api/state).
-   * A legacy localStorage layout is imported once when no stored state exists.
-   */
-  async migrateLegacyFloatingLayout() {
-    let raw = null;
-    try {
-      raw = localStorage.getItem(LEGACY_FLOAT_KEY);
-    } catch {
-      return;
-    }
-    if (!raw) return;
-    let legacy = {};
-    try {
-      legacy = this.normalizeFloatingLayout(JSON.parse(raw));
-    } catch {
-      legacy = {};
-    }
-    if (Object.keys(legacy).length === 0) {
-      try {
-        localStorage.removeItem(LEGACY_FLOAT_KEY);
-      } catch {
-        // Storage may be blocked; nothing to migrate.
-      }
-      return;
-    }
-    let hasStored = false;
-    try {
-      const settled = await Promise.allSettled([
-        readCachedState(FLOAT_KEY),
-        getOsStateRecord(FLOAT_KEY),
-      ]);
-      const values = settled.map(result => (result.status === 'fulfilled' ? result.value?.value : null));
-      hasStored = values.some(
-        value => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0,
-      );
-    } catch {
-      hasStored = false;
-    }
-    if (!hasStored) {
-      const serialized = this.serializeFloatingLayout(legacy);
-      this.#savingFloat = true;
-      try {
-        floatingLayout.set(serialized);
-      } finally {
-        this.#savingFloat = false;
-      }
-      this.applyFloatingLayout(serialized);
-    }
-    try {
-      localStorage.removeItem(LEGACY_FLOAT_KEY);
-    } catch {
-      // Ignore a blocked localStorage; the state value is already authoritative.
-    }
   }
 
   saveFloatingLayout() {
@@ -2264,7 +2255,7 @@ export class OsShell extends OrbitElement {
                       <span>${brightness.get()}%</span>
                     </div>
                     ${brightnessNote.get() ? html`<small class="system-note">${brightnessNote.get()}</small>` : nothing}
-                    <small class="system-note">${busOnline.get() ? 'Mongo bus connected' : 'Mongo bus offline'}${localMirror.get().pending > 0 ? ` · ${localMirror.get().pending} queued locally` : ''}</small>
+                    <small class="system-note">${busOnline.get() ? 'Local data connected' : 'Local data offline'}</small>
                     <div>
                       ${icon('volume-2', 16)}
                       <input
@@ -2381,7 +2372,112 @@ export class OsShell extends OrbitElement {
     `;
   }
 
+  renderBiometricOverlay() {
+    if (!this.biometric) return nothing;
+    return html`
+      <div class="biometric-overlay" role="status" aria-live="polite">
+        <div class="biometric-dialog">
+          <div class="biometric-symbol">${icon(this.unlockMethod === 'key' ? 'key' : 'fingerprint', 32)}</div>
+          <b>Confirm it&apos;s you</b>
+          <p>${this.unlockMethod === 'key' ? 'Touch your security key' : 'Confirm with your passkey'}</p>
+          <span class="biometric-progress">Waiting for the authenticator…</span>
+          <button @click=${() => {
+            this.#authAbort?.abort();
+            this.#authAbort = null;
+            this.biometric = false;
+            this.authBusy = false;
+            this.unlockMethod = '';
+            if (this.#biometricTimer) window.clearTimeout(this.#biometricTimer);
+            this.#biometricTimer = null;
+            this.requestUpdate();
+          }}>Cancel</button>
+        </div>
+      </div>
+    `;
+  }
+
+  renderOnboarding() {
+    const supported = webAuthnSupported();
+    return html`
+      <div class="lock-screen onboarding-screen">
+        <div class="lock-screen-top">
+          <span class="lock-indicator">${icon('lock', 13)} ORBIT ONE</span><span>FIRST RUN</span>
+        </div>
+        <div class="onboarding-card">
+          <span class="onboarding-eyebrow">IDENTITY GRANT</span>
+          <h2>Who is this device?</h2>
+          <p>
+            Enter your name and sign a passkey grant for this origin. The browser keeps
+            the credential in this device's database — no password and no server. Next
+            visit only your authenticator can open the shell.
+          </p>
+          <input
+            class="onboarding-input"
+            aria-label="Your name"
+            placeholder="Your name"
+            autocomplete="nickname"
+            .value=${this.setupName}
+            ?disabled=${this.authBusy}
+            @input=${event => {
+              this.setupName = event.target.value;
+              this.setupError = '';
+              this.requestUpdate();
+            }}
+            @keydown=${event => {
+              if (event.key === 'Enter') void this.createGrant('platform');
+            }}
+          />
+          <div class="onboarding-actions">
+            <button
+              class="onboarding-primary"
+              ?disabled=${!supported || this.authBusy}
+              @click=${() => this.createGrant('platform')}
+            >${this.unlockMethod === 'passkey' ? 'Waiting for authenticator…' : 'Use this device'}</button>
+            <button
+              class="onboarding-secondary"
+              ?disabled=${!supported || this.authBusy}
+              @click=${() => this.createGrant('cross-platform')}
+            >${this.unlockMethod === 'key' ? 'Touch your security key…' : 'Use a security key'}</button>
+          </div>
+          ${!supported
+            ? html`<p class="lock-error">Passkeys need a secure context. Open the shell at http://localhost or over HTTPS.</p>`
+            : nothing}
+          ${this.auth?.error ? html`<p class="lock-error">${this.auth.error}</p>` : nothing}
+          ${this.setupError ? html`<p class="lock-error">${this.setupError}</p>` : nothing}
+        </div>
+        ${this.renderBiometricOverlay()}
+      </div>
+    `;
+  }
+
   renderLockScreen() {
+    if (!this.authReady) {
+      return html`
+        <div class="lock-screen onboarding-screen">
+          <div class="lock-screen-top">
+            <span class="lock-indicator">${icon('lock', 13)} ORBIT ONE</span><span>CHECKING…</span>
+          </div>
+        </div>
+      `;
+    }
+    if (!this.auth) {
+      return html`
+        <div class="lock-screen onboarding-screen">
+          <div class="lock-screen-top">
+            <span class="lock-indicator">${icon('lock', 13)} ORBIT ONE</span><span>LOCKED</span>
+          </div>
+          <div class="onboarding-card">
+            <span class="onboarding-eyebrow">IDENTITY</span>
+            <h2>The identity store is unavailable</h2>
+            <p>${this.authError || 'This browser could not open its local identity database.'}</p>
+            <div class="onboarding-actions">
+              <button class="onboarding-primary" @click=${() => this.refreshAuth()}>Try again</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+    if (!this.auth.configured) return this.renderOnboarding();
     const quiet = Boolean(toggles.get()['Do not disturb']);
     const list = showLockNotifications.get() && allowNotifications.get() && !quiet ? notifications.get() : [];
     const [clock, meridiem] = time.get().split(' ');
@@ -2407,9 +2503,7 @@ export class OsShell extends OrbitElement {
           )}
         </div>
         <div class="lock-screen-bottom">
-          <span>${this.auth?.configured
-            ? 'Use your passkey to unlock'
-            : 'No passkey enrolled'}</span>
+          <span>Use your passkey to unlock</span>
           <div class="lock-actions">
             <button
               class=${`fingerprint-button ${this.biometric && this.unlockMethod === 'passkey' ? 'fingerprint-reading' : ''}`}
@@ -2417,7 +2511,7 @@ export class OsShell extends OrbitElement {
               ?disabled=${this.authBusy}
               aria-label="Unlock with a passkey"
             >${icon('fingerprint', 31)}</button>
-            ${this.auth?.methods?.passkey
+            ${this.auth.methods?.passkey
               ? html`
                   <button
                     class=${`lock-key-button ${this.biometric && this.unlockMethod === 'key' ? 'fingerprint-reading' : ''}`}
@@ -2428,33 +2522,10 @@ export class OsShell extends OrbitElement {
                 `
               : nothing}
           </div>
-          <span>${this.auth?.configured
-            ? 'Platform passkey or security key'
-            : 'Add one in Settings › Privacy & security'}</span>
+          <span>Platform passkey or security key</span>
           ${this.authError ? html`<span class="lock-error">${this.authError}</span>` : nothing}
         </div>
-        ${this.biometric
-          ? html`
-              <div class="biometric-overlay" role="status" aria-live="polite">
-                <div class="biometric-dialog">
-                  <div class="biometric-symbol">${icon(this.unlockMethod === 'key' ? 'key' : 'fingerprint', 32)}</div>
-                  <b>Confirm it&apos;s you</b>
-                  <p>${this.unlockMethod === 'key' ? 'Touch your security key' : 'Confirm with your passkey'}</p>
-                  <span class="biometric-progress">Waiting for the authenticator…</span>
-                  <button @click=${() => {
-                    this.#authAbort?.abort();
-                    this.#authAbort = null;
-                    this.biometric = false;
-                    this.authBusy = false;
-                    this.unlockMethod = '';
-                    if (this.#biometricTimer) window.clearTimeout(this.#biometricTimer);
-                    this.#biometricTimer = null;
-                    this.requestUpdate();
-                  }}>Cancel</button>
-                </div>
-              </div>
-            `
-          : nothing}
+        ${this.renderBiometricOverlay()}
       </div>
     `;
   }
@@ -2562,6 +2633,7 @@ export class OsShell extends OrbitElement {
               this.#omnibar = element;
             })}
             .active=${omnibarActive}
+            .recentAppIds=${this.recentAppIds}
             @orbit-launch=${event => this.launch(event.detail.id, event.detail.action)}
             @orbit-open-shade=${() => {
               this.surface = 'shade';

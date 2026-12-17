@@ -41,6 +41,7 @@ import { handleFs } from './routes/fs.mjs';
 import { handleCameraCapture } from './routes/camera.mjs';
 import { configureWeb, handleWeb } from './routes/web.mjs';
 import { handleBrowser } from './routes/browser.mjs';
+import { handleSite } from './routes/site.mjs';
 import { handleCodeDb } from './routes/code-db.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -157,6 +158,8 @@ const requestHandler = async (req, res) => {
       await handleNetwork(req, res, url, pathname);
     } else if (pathname === '/api/auth' || pathname.startsWith('/api/auth/')) {
       await handleAuth(req, res, url, pathname);
+    } else if (pathname === '/api/site' || pathname.startsWith('/api/site/')) {
+      await handleSite(req, res, url, pathname);
     } else if (pathname === '/api/code-db' || pathname.startsWith('/api/code-db/')) {
       await handleCodeDb(req, res, url, pathname);
     } else if (pathname.startsWith('/api/code/') || pathname.startsWith('/api/fn/')) {

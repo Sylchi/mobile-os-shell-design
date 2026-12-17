@@ -12,9 +12,36 @@ const session = {
   entries: [],
   commands: [],
 };
+const CONSOLE_HISTORY_KEY = 'orbit-console-history-v1';
 let nextId = 0;
 const MAX_ENTRIES = 40;
 const MAX_COMMANDS = 50;
+
+function readStoredCommands() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(CONSOLE_HISTORY_KEY) || '[]');
+    return Array.isArray(stored)
+      ? stored.filter(item => typeof item === 'string' && item.trim()).slice(-MAX_COMMANDS)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistCommands(commands) {
+  try {
+    if (commands.length) localStorage.setItem(CONSOLE_HISTORY_KEY, JSON.stringify(commands.slice(-MAX_COMMANDS)));
+    else localStorage.removeItem(CONSOLE_HISTORY_KEY);
+  } catch {
+    // Storage unavailable: keep the in-memory session history.
+  }
+}
+
+/** Commands available to the omnibar's Console mode autocomplete. */
+export function getConsoleHistory() {
+  if (session.commands.length) return [...session.commands];
+  return readStoredCommands();
+}
 
 /**
  * Console: evaluate JavaScript directly in the shell's window context.
@@ -35,6 +62,7 @@ export class ConsoleApp extends OrbitElement {
   #draft = '';
 
   onConnected() {
+    if (!session.commands.length) session.commands = readStoredCommands();
     this.entries = session.entries;
     this.commands = session.commands;
   }
@@ -42,6 +70,19 @@ export class ConsoleApp extends OrbitElement {
   saveSession() {
     session.entries = this.entries;
     session.commands = this.commands;
+    persistCommands(this.commands);
+  }
+
+  /** Run or prefill JavaScript routed from the omnibar's Console mode. */
+  async applyAction(action) {
+    const spec = typeof action === 'string' ? { type: 'run', code: action } : action || {};
+    const code = String(spec.code ?? '').trim();
+    if (spec.type === 'open' && !code) return;
+    if (!code) return;
+    this.input = code;
+    this.requestUpdate();
+    await this.updateComplete;
+    await this.run();
   }
 
   async scrollToEnd() {

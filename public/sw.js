@@ -289,6 +289,143 @@ self.addEventListener('notificationclick', event => {
   );
 });
 
+/* ------------------------------------------------------- local site drafts */
+
+/*
+ * The Files -> Site editor stores source drafts in the browser's
+ * `orbit-browser` IndexedDB (`site_files`) and flips `draftsActive` on the
+ * `site-config` kv row. While active, this worker serves those drafts for
+ * same-origin shell assets and navigations so the site can update itself
+ * without a build or deploy. `?site=base` turns drafts off and `?site=draft`
+ * turns them on again, which makes a broken draft recoverable from the URL.
+ */
+const SITE_DB_NAME = 'orbit-browser';
+const SITE_CONFIG_KEY = 'site-config';
+let siteDbPromise = null;
+
+function openSiteDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (siteDbPromise) return siteDbPromise;
+  siteDbPromise = new Promise(resolve => {
+    let request;
+    try {
+      request = indexedDB.open(SITE_DB_NAME);
+    } catch {
+      resolve(null);
+      return;
+    }
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {
+          // The page is upgrading the database.
+        }
+        siteDbPromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      siteDbPromise = null;
+      resolve(null);
+    };
+    request.onblocked = () => {
+      siteDbPromise = null;
+      resolve(null);
+    };
+  });
+  return siteDbPromise;
+}
+
+function idbReq(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result ?? null);
+    request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed.'));
+  });
+}
+
+async function readSiteConfig() {
+  const db = await openSiteDb();
+  if (!db || !db.objectStoreNames.contains('kv')) return null;
+  try {
+    const row = await idbReq(db.transaction('kv', 'readonly').objectStore('kv').get(SITE_CONFIG_KEY));
+    return row?.value ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function readSiteFile(rel) {
+  const db = await openSiteDb();
+  if (!db || !db.objectStoreNames.contains('site_files')) return null;
+  try {
+    return await idbReq(
+      db.transaction('site_files', 'readonly').objectStore('site_files').get(rel),
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function setSiteDraftsActive(enabled) {
+  const db = await openSiteDb();
+  if (!db || !db.objectStoreNames.contains('kv')) return;
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      const store = tx.objectStore('kv');
+      const request = store.get(SITE_CONFIG_KEY);
+      request.onsuccess = () => {
+        const row = request.result;
+        if (!row) return;
+        const value = {
+          ...(row.value && typeof row.value === 'object' ? row.value : {}),
+          draftsActive: Boolean(enabled),
+          updatedAt: new Date().toISOString(),
+        };
+        store.put({ ...row, value, updatedAt: value.updatedAt });
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } catch {
+    // Missing/upgrading database: no draft toggle is needed yet.
+  }
+}
+
+function siteMimeType(rel) {
+  const lower = String(rel || '').toLowerCase();
+  const dot = lower.lastIndexOf('.');
+  const ext = dot >= 0 ? lower.slice(dot) : '';
+  if (ext === '.html' || ext === '.htm') return 'text/html; charset=utf-8';
+  if (ext === '.js' || ext === '.mjs') return 'text/javascript; charset=utf-8';
+  if (ext === '.css') return 'text/css; charset=utf-8';
+  if (ext === '.json' || ext === '.map') return 'application/json; charset=utf-8';
+  if (ext === '.webmanifest') return 'application/manifest+json; charset=utf-8';
+  if (ext === '.svg') return 'image/svg+xml; charset=utf-8';
+  if (ext === '.xml') return 'application/xml; charset=utf-8';
+  return 'text/plain; charset=utf-8';
+}
+
+async function draftSiteResponse(rel) {
+  if (!rel) return null;
+  const config = await readSiteConfig();
+  if (!config?.draftsActive) return null;
+  const file = await readSiteFile(rel);
+  if (!file || file.deleted || file.status === 'deleted' || typeof file.content !== 'string') {
+    return null;
+  }
+  return new Response(file.content, {
+    status: 200,
+    headers: {
+      'content-type': siteMimeType(rel),
+      'cache-control': 'no-store',
+    },
+  });
+}
+
 self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;
@@ -305,13 +442,24 @@ self.addEventListener('fetch', event => {
   if (request.mode === 'navigate') {
     const fallback = scopeUrl('');
     event.respondWith(
-      networkFirst(request, { timeout: 4000, fallback }).catch(
-        () =>
-          new Response(
-            '<!doctype html><meta charset="utf-8"><title>Orbit OS offline</title><body style="font:16px system-ui;background:#090d0f;color:#e6efec;padding:2rem"><h1>Orbit OS is offline</h1><p>Open the shell once while online so it can cache its own modules.</p>',
-            { status: 503, headers: { 'content-type': 'text/html; charset=utf-8' } },
-          ),
-      ),
+      (async () => {
+        const rel = relativePath(url.pathname);
+        const siteFlag = url.searchParams.get('site');
+        if (siteFlag === 'base' || siteFlag === 'draft') {
+          await setSiteDraftsActive(siteFlag === 'draft');
+        }
+        if (siteFlag !== 'base') {
+          const draft = await draftSiteResponse(rel ? rel : 'index.html');
+          if (draft) return draft;
+        }
+        return await networkFirst(request, { timeout: 4000, fallback }).catch(
+          () =>
+            new Response(
+              '<!doctype html><meta charset="utf-8"><title>Orbit OS offline</title><body style="font:16px system-ui;background:#090d0f;color:#e6efec;padding:2rem"><h1>Orbit OS is offline</h1><p>Open the shell once while online so it can cache its own modules.</p>',
+              { status: 503, headers: { 'content-type': 'text/html; charset=utf-8' } },
+            ),
+        );
+      })(),
     );
     return;
   }
@@ -333,6 +481,12 @@ self.addEventListener('fetch', event => {
   if (apiPath(url.pathname)) return;
 
   if (isShellAsset(url.pathname)) {
-    event.respondWith(networkFirst(request).catch(() => Response.error()));
+    event.respondWith(
+      (async () => {
+        const draft = await draftSiteResponse(rel);
+        if (draft) return draft;
+        return networkFirst(request).catch(() => Response.error());
+      })(),
+    );
   }
 });

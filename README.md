@@ -289,11 +289,38 @@ separate assistant window. The Node bridge relays reasoning, tool calls/status/
 output and text as `timeline` SSE frames; `client/lib/omnibar-timeline.js` keeps
 them ordered, bounded for persistence and settled when a turn stops or the page
 reloads, and the omnibar renders reasoning, tool cards and markdown text
-segments incrementally with a live caret. While the omnibar is open the home
-stage fades out so the translucent thread never overlaps the tracker widgets.
-User prompts are plain right-aligned text in the same thread. Static builds skip
-the stream and use the local `/api/assistant` answer through the same inline
-path.
+segments incrementally with a live caret. Consecutive tool calls collapse into
+one expandable group so chains stay compact, and thought blocks are collapsible;
+while thinking streams, the expanded block is capped to a five-line scroll
+window that follows the newest line. While the omnibar is open the home stage
+fades out so the translucent thread never overlaps the tracker widgets. User
+prompts are plain right-aligned text in the same thread. Static builds skip the
+stream and use the local `/api/assistant` answer through the same inline path.
+
+The omnibar is also a reusable container for contexts. A row of chat heads at
+the bottom of the surface switches which pane is visible: the **Orbit**
+assistant thread or one of the recent/default apps (the shell passes its recent
+app ids). App panes mount the real app element in place and keep their state
+while another context is shown; switching only toggles visibility. The busy
+message that used to sit in the thread now lives in the rail's status label, so
+Stop/Esc and the active context stay visible together. Typing and submitting
+from an app context returns to Orbit before the command/assistant run. The head
+order and stale-context fallback live in `client/lib/omnibar-contexts.js`.
+App panes share the Orbit thread's tinted gradient and top fade so switching
+tabs keeps one continuous surface over the wallpaper.
+
+`window.orbit` (`client/lib/orbit-tools.js`, installed at boot by
+`client/main.js`) exposes the shell's window-context tooling to the built-in
+Console app and browser DevTools. Namespaces cover settings (`get`/`set`/
+`toggle`/`list`, including storage-key aliases, dotted paths and quick-toggle
+labels), apps, omnibar contexts and prompts, shell surfaces/quick panels,
+radios/notifications, and device brightness/volume. `state.snapshot()` returns
+settings, device, shell and omnibar state; `screenshot()` captures the page
+through the configured CDP endpoint and reports an explicit error when remote
+debugging is unavailable; `chain([...], ...)` runs tool steps and functions
+sequentially from one call. The Console app evaluates in this same realm, so
+for example `await orbit.chain(['settings.set', 'omnibarOpacity', 35],
+['apps.open', 'console'])` works directly.
 
 ### Home layout, trackers and IndexedDB explorer
 

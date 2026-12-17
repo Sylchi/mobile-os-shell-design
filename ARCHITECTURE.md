@@ -278,10 +278,18 @@ in-process browser bus (`browser-events.js` + optional `BroadcastChannel`);
   reasoning/tool/text timeline. `lib/opencode.server.js` subscribes to the
   OpenCode event stream, `server/routes/assistant.mjs` relays reasoning, tool
   and text updates as `timeline` SSE frames, and the reducer upserts entries,
-  bounds persisted history and settles interrupted tools. The home tracker
+  bounds persisted history and settles interrupted tools. It also groups
+  consecutive tool entries and summarizes their status for the omnibar's
+  collapsible tool runs; thought blocks render as collapsible five-line
+  scrollable reasoning entries. The home tracker
   widgets in `client/os-shell.js` read the `client/stores/trackers.js` atoms and
   list issue/goal rows directly, with `client/lib/progress.js` supplying the
   shared percentages.
+- `client/lib/omnibar-contexts.js`: pure ordering/fallback helper for the
+  omnibar context rail. The omnibar mounts assistant and app panes in one
+  container and switches their visibility with the chat heads at the bottom of
+  its layer; recent app ids come from `client/os-shell.js`, while the busy
+  label is rendered in the rail instead of the thread.
 - The browser app uses the Node framing proxy (`:3001`) when `/api/web/config`
   reports `proxy: true`. In static mode it loads sites directly in a sandboxed
   same-origin-allowed iframe (`proxy: false`) and uses direct CDP autofill when
@@ -308,6 +316,10 @@ in-process browser bus (`browser-events.js` + optional `BroadcastChannel`);
 - The Console app (`client/apps/console.js`) evaluates JavaScript directly in
   the shell's window context via `client/lib/console-eval.js`, capturing
   `console` output, return values and errors with top-level `await` support.
+  `client/lib/orbit-tools.js` installs `window.orbit` at boot for Console and
+  DevTools: validated settings/apps/omnibar/UI/device tools, `state.snapshot()`,
+  CDP `screenshot()` with explicit failure messages, and `chain()`/`run()` for
+  sequential actions in one call.
 - Personal data, world data, caches, and UI state live in browser IndexedDB in
   static mode and in local Mongo in Node mode, so the shell remains useful when
   the internet drops.

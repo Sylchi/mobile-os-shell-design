@@ -36,10 +36,9 @@ import {
   ensureIdentity,
   handleSignal,
   hasLocalIdentity,
-  legacyContacts,
+  loadDoorbell,
   profile,
   removeCachedSignal,
-  removeLegacyContact,
   ring,
 } from './doorbell.js';
 
@@ -105,44 +104,6 @@ export async function createEntityFromCard(cardInput, { name = '', contactId = n
   return { card, entity: updated };
 }
 
-let legacyMigration = null;
-
-/** Move older localStorage doorbell contacts into the shared entity store. */
-export function migrateLegacyContacts() {
-  if (legacyMigration) return legacyMigration;
-  legacyMigration = (async () => {
-    const pending = legacyContacts();
-    if (!pending.length) return 0;
-    let migrated = 0;
-    const selfId = profile().identity?.id || '';
-    const entities = await getEntities().catch(() => []);
-    const endpoints = new Set(entities.flatMap(entity => (entity.endpoints ?? []).map(item => item.id)));
-    for (const card of pending) {
-      if (!card?.id) {
-        removeLegacyContact(card?.id ?? '');
-        continue;
-      }
-      if (card.id === selfId || endpoints.has(card.id)) {
-        removeLegacyContact(card.id);
-        continue;
-      }
-      try {
-        await createEntityFromCard(JSON.stringify(card), {
-          name: card.name || 'Contact',
-          kind: 'person',
-        });
-        endpoints.add(card.id);
-        removeLegacyContact(card.id);
-        migrated += 1;
-      } catch {
-        // A malformed or duplicate card is left alone; the app can still show it.
-      }
-    }
-    return migrated;
-  })();
-  return legacyMigration;
-}
-
 export async function listReachable() {
   return getEntities();
 }
@@ -154,6 +115,7 @@ function senderName() {
 }
 
 async function deliverToCard(card, { msgId, text }) {
+  await loadDoorbell();
   const identity = await ensureIdentity();
   const credentials = await ringCredentials(card);
   const signal = await sealSignal(identity, {
@@ -217,6 +179,7 @@ export async function sendEntityMessage(entityId, text) {
   const body = String(text ?? '').trim();
   if (!body) throw new Error('Type a message first');
   if (body.length > 2000) throw new Error('Messages are limited to 2000 characters');
+  await loadDoorbell();
   const msgId = crypto.randomUUID();
   const identity = await ensureIdentity();
   await createEntityMessage(entityId, { msgId, direction: 'out', text: body, fromId: identity.id });
@@ -412,6 +375,7 @@ async function handleReceipt(signal) {
 }
 
 async function consumeSignal(signal, key) {
+  await loadDoorbell();
   if (!signal || !hasLocalIdentity()) return;
   const type = signal.type;
   try {
@@ -450,6 +414,7 @@ async function consumeSignal(signal, key) {
 }
 
 async function drainReachSignals() {
+  await loadDoorbell();
   if (!hasLocalIdentity()) return;
   const signals = await drainSignals();
   for (const signal of signals) await consumeSignal(signal, null);

@@ -54,18 +54,8 @@ import {
 import { renderHeader, renderSearchField } from './apps/shared.js';
 import './globe-wallpaper.js';
 import './apps/functions.js';
-import './apps/local-mirror.js';
 import './apps/idb-explorer.js';
 import { isStaticMode } from './lib/runtime.js';
-import {
-  describeCredential,
-  getAuthStatus,
-  platformAuthenticatorAvailable,
-  registerPasskey,
-  removePasskey,
-  setLockPolicy,
-  webAuthnSupported,
-} from './lib/auth.js';
 
 /* ------------------------------------------------------------- calculator */
 
@@ -368,8 +358,7 @@ const sections = [
   ['Wallpaper & style', 'Globe shader and accent color', 'image'],
   ['Notifications', 'Alerts, do not disturb, lock screen', 'activity'],
   ['Battery', 'Power source and charge', 'battery'],
-  ['Storage', 'Local MongoDB data', 'files'],
-  ['Privacy & security', 'Passkeys and screen lock', 'shield'],
+  ['Storage', 'Browser-local IndexedDB data', 'files'],
   ['Accessibility', 'Navigation and motion', 'help-circle'],
   ['About device', 'Host, OS version and runtime', 'info-circle'],
 ];
@@ -379,17 +368,10 @@ export class SettingsApp extends OrbitElement {
 
   query = '';
   view = '';
-  auth = null;
-  platformAuth = false;
-  securityLoading = false;
-  securityBusy = false;
-  securityMessage = '';
-  securityError = '';
   wifiTarget = '';
   wifiPassword = '';
   networkMessage = '';
   networkError = '';
-  #loadedSecurity = false;
   #networkView = '';
 
   onConnected() {
@@ -420,12 +402,7 @@ export class SettingsApp extends OrbitElement {
     this.onBack?.();
   }
 
-  /* ------------------------------------------------------------- passkeys */
-
   updated() {
-    if (this.view.startsWith('Privacy') && !this.#loadedSecurity && !this.securityLoading) {
-      this.loadSecurity();
-    }
     if (
       (this.view.startsWith('Network') || this.view.startsWith('Connected')) &&
       this.#networkView !== this.view
@@ -438,153 +415,6 @@ export class SettingsApp extends OrbitElement {
       void loadWifi();
       void loadBluetooth();
     }
-  }
-
-  /**
-   * Read the passkey state and whether this browser has a platform
-   * authenticator.
-   */
-  async loadSecurity() {
-    if (this.securityLoading) return;
-    this.securityLoading = true;
-    this.requestUpdate();
-    try {
-      const [auth, platform] = await Promise.all([
-        getAuthStatus().catch(() => null),
-        platformAuthenticatorAvailable().catch(() => false),
-      ]);
-      this.auth = auth;
-      this.platformAuth = platform;
-      this.#loadedSecurity = true;
-    } finally {
-      this.securityLoading = false;
-      this.requestUpdate();
-    }
-  }
-
-  async addPasskey(attachment) {
-    if (this.securityBusy) return;
-    this.securityBusy = true;
-    this.securityError = '';
-    this.securityMessage = 'Waiting for the authenticator…';
-    this.requestUpdate();
-    try {
-      const label = attachment === 'platform' ? 'This device' : 'Security key';
-      const credential = await registerPasskey({ label, attachment });
-      this.securityMessage = `${credential?.label ?? label} added.`;
-      window.dispatchEvent(new CustomEvent('orbit-auth-changed'));
-      await this.loadSecurity();
-    } catch (error) {
-      this.securityMessage = '';
-      this.securityError = error?.message || 'The passkey could not be added.';
-    } finally {
-      this.securityBusy = false;
-      this.requestUpdate();
-    }
-  }
-
-  async forgetPasskey(id) {
-    if (this.securityBusy) return;
-    this.securityBusy = true;
-    this.securityError = '';
-    this.securityMessage = '';
-    this.requestUpdate();
-    try {
-      await removePasskey(id);
-      this.securityMessage = 'Passkey removed.';
-      window.dispatchEvent(new CustomEvent('orbit-auth-changed'));
-      await this.loadSecurity();
-    } catch (error) {
-      this.securityError = error?.message || 'The passkey could not be removed.';
-    } finally {
-      this.securityBusy = false;
-      this.requestUpdate();
-    }
-  }
-
-  async toggleLock(on) {
-    if (this.securityBusy) return;
-    this.securityBusy = true;
-    this.securityError = '';
-    this.securityMessage = '';
-    this.requestUpdate();
-    try {
-      await setLockPolicy(on);
-      this.securityMessage = on ? 'Passkey unlock is on.' : 'Passkey unlock is off.';
-      window.dispatchEvent(new CustomEvent('orbit-auth-changed'));
-      await this.loadSecurity();
-    } catch (error) {
-      this.securityError = error?.message || 'The lock policy could not be changed.';
-    } finally {
-      this.securityBusy = false;
-      this.requestUpdate();
-    }
-  }
-
-  renderSecurity() {
-    const auth = this.auth;
-    const credentials = auth?.credentials ?? [];
-    const supported = webAuthnSupported();
-    const error = this.securityError;
-    const message = this.securityMessage;
-
-    return html`
-      <div class="security-section">
-        <div class="security-heading">${icon('fingerprint', 14)} Passkeys &amp; biometrics</div>
-        <div class="security-card">
-          <p>
-            ${supported
-              ? 'Unlock the shell with a platform passkey (fingerprint, face or device PIN) or a FIDO2 security key. The browser signs a challenge; the server verifies it locally.'
-              : 'This browser does not expose WebAuthn, so passkeys cannot be enrolled here.'}
-          </p>
-          <div class="security-actions">
-            <button
-              class="primary"
-              ?disabled=${!supported || this.securityBusy}
-              @click=${() => this.addPasskey('platform')}
-            >${this.platformAuth ? 'Use this device' : 'Add platform passkey'}</button>
-            <button
-              ?disabled=${!supported || this.securityBusy}
-              @click=${() => this.addPasskey('cross-platform')}
-            >Add security key</button>
-          </div>
-          <p class="security-note">
-            ${this.platformAuth
-              ? 'A platform authenticator is available in this browser and is backed by the device hardware where the OS provides it.'
-              : 'No platform authenticator is available in this browser. A USB security key still works.'}
-          </p>
-          ${error ? html`<p class="security-note" style="color:#f0b4b8">${error}</p>` : nothing}
-          ${message && !error ? html`<p class="security-note" style="color:var(--accent)">${message}</p>` : nothing}
-        </div>
-      </div>
-
-      <div class="security-section">
-        <div class="security-heading">${icon('lock', 14)} Unlock policy</div>
-        <div class="security-card">
-          <div class="security-row">
-            <span>Ask for a passkey when the shell starts
-              <small>${credentials.length} credential${credentials.length === 1 ? '' : 's'}</small>
-            </span>
-            <button
-              class=${`toggle ${auth?.requireUnlock ? 'on' : ''}`}
-              ?disabled=${this.securityBusy || !credentials.length}
-              @click=${() => this.toggleLock(!auth?.requireUnlock)}
-              aria-label="Require a passkey"
-            ><i></i></button>
-          </div>
-          ${credentials.length === 0
-            ? html`<p class="security-empty">No passkeys yet. Add one above to enable the lock.</p>`
-            : credentials.map(
-                credential => html`
-                  <div class="security-row">
-                    <span>${credential.label}<small>${describeCredential(credential)} · added ${new Date(credential.createdAt).toLocaleDateString()}</small></span>
-                    <button @click=${() => this.forgetPasskey(credential.id)}>Remove</button>
-                  </div>
-                `,
-              )}
-        </div>
-      </div>
-    `;
   }
 
   row({ label, detail, name, onClick }) {
@@ -1118,15 +948,11 @@ export class SettingsApp extends OrbitElement {
         </div>
         <p class="local-note">
           ${isStaticMode()
-            ? 'IndexedDB is the source of truth in this build. The orbit-browser database stores shell data and orbit-local mirrors state, queued writes and cached pages.'
-            : 'MongoDB is the source of truth. Settings also keep an IndexedDB mirror so the shell boots from the last known state and queues edits while the bridge is offline.'}
+            ? 'IndexedDB is the source of truth in this build. The orbit-browser database stores shell data, state, auth credentials and cached pages.'
+            : 'MongoDB is the source of truth on the host bridge.'}
         </p>
-        <orbit-local-mirror></orbit-local-mirror>
         <orbit-idb-explorer></orbit-idb-explorer>
       `;
-    }
-    if (view.startsWith('Privacy')) {
-      return this.renderSecurity();
     }
     if (view.startsWith('Battery')) {
       const battery = systemInfo.get()?.battery;
@@ -1227,9 +1053,8 @@ export class SettingsApp extends OrbitElement {
       'Wallpaper & style': 'Globe shader, accent color and omnibar tint.',
       Notifications: 'Control alerts, do not disturb and lock-screen previews.',
       Battery: 'Power source and battery charge reported by the host.',
-      Storage: 'What is stored in MongoDB and the local mirror.',
+      Storage: 'What is stored in the browser database.',
       Services: 'Containers, runtimes and service health.',
-      'Privacy & security': 'Passkeys and unlock policy.',
       Accessibility: 'Navigation mode and motion preferences.',
       'About device': 'Host, runtime and OS version.',
     };

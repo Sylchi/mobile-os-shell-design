@@ -31,6 +31,8 @@ export async function platformAuthenticatorAvailable() {
 /** Decode base64url into the ArrayBuffer WebAuthn APIs expect. */
 function fromBase64Url(value) {
   const text = String(value ?? '').replace(/-/g, '+').replace(/_/g, '/');
+  if (!text) return new ArrayBuffer(0);
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text)) throw new Error('The passkey challenge is not valid base64url.');
   const padded = text + '='.repeat((4 - (text.length % 4 || 4)) % 4);
   const binary = atob(padded);
   const bytes = new Uint8Array(binary.length);
@@ -69,45 +71,11 @@ function describe(error) {
 }
 
 /**
- * Full auth state: credentials, lock policy and whether this browser has an
- * unlocked session.
- *
- * The last successful policy is kept locally so an offline boot does not
- * silently bypass a lock that was enabled online. The hint is not a session:
- * when the bridge returns, the server response still decides.
+ * Full auth state: credentials and whether this page has an unlocked entry
+ * session. The session lives in memory only, so every visit starts at the
+ * single identity gate.
  */
-const AUTH_HINT = 'orbit.auth.hint';
-
-function rememberAuthHint(status) {
-  try {
-    localStorage.setItem(
-      AUTH_HINT,
-      JSON.stringify({
-        requireUnlock: Boolean(status?.requireUnlock),
-        unlocked: Boolean(status?.unlocked),
-        at: Date.now(),
-      }),
-    );
-  } catch {
-    // Private mode or denied storage: the online path still works.
-  }
-}
-
-export function readAuthHint() {
-  try {
-    const value = JSON.parse(localStorage.getItem(AUTH_HINT) ?? 'null');
-    if (!value || typeof value !== 'object') return null;
-    return { requireUnlock: value.requireUnlock === true, unlocked: value.unlocked === true, at: value.at ?? null };
-  } catch {
-    return null;
-  }
-}
-
-export const getAuthStatus = () =>
-  apiGet('/api/auth/status').then(status => {
-    rememberAuthHint(status);
-    return status;
-  });
+export const getAuthStatus = () => apiGet('/api/auth/status');
 
 /**
  * Register a passkey. The browser picks the authenticator unless `attachment`

@@ -27,8 +27,9 @@ import {
   unpackSdp,
   verifyContactCard,
 } from './identity.js';
+import { STORES, dbDelete, dbGet, dbPut } from './browser-db.js';
 
-const STORAGE_KEY = 'orbit.doorbell.v1';
+const STORAGE_KEY = 'doorbell/state';
 const SIGNAL_CACHE = 'orbit-signals-v1';
 const VAPID_ALG = { name: 'ECDSA', namedCurve: 'P-256' };
 const ICE_SERVERS = [
@@ -43,21 +44,64 @@ let vapidCache = null;
 
 /* ---------------------------------------------------------------- storage */
 
-function readStore() {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {};
-  } catch {
-    return {};
+let storeCache = null;
+let storeLoading = null;
+let writeChain = Promise.resolve();
+
+/**
+ * Hydrate the doorbell identity/contact record from `orbit-browser` before
+ * the shell renders. Synchronous helpers read the in-memory copy after this.
+ */
+export async function loadDoorbell() {
+  if (storeCache) return storeCache;
+  if (!storeLoading) {
+    storeLoading = (async () => {
+      try {
+        const row = await dbGet(STORES.kv, STORAGE_KEY);
+        storeCache = row?.value && typeof row.value === 'object' ? row.value : {};
+      } catch {
+        storeCache = {};
+      }
+      return storeCache;
+    })().finally(() => {
+      storeLoading = null;
+    });
   }
+  return storeLoading;
 }
 
-function writeStore(patch) {
+/** Drop the in-memory copy (database reset / tests). */
+export function resetDoorbellCache() {
+  storeCache = null;
+  identityCache = null;
+  vapidCache = null;
+}
+
+/** Resolve after queued doorbell writes reach IndexedDB. */
+export function flushDoorbellWrites() {
+  return writeChain.catch(() => undefined);
+}
+
+function readStore() {
+  return storeCache || {};
+}
+
+async function writeStore(patch) {
+  await loadDoorbell();
   const next = { ...readStore(), ...patch };
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // A full or disabled store still leaves the in-memory session usable.
-  }
+  storeCache = next;
+  const snapshot = next;
+  writeChain = writeChain
+    .catch(() => undefined)
+    .then(() =>
+      dbPut(STORES.kv, {
+        key: STORAGE_KEY,
+        value: snapshot,
+        updatedAt: new Date().toISOString(),
+      }),
+    )
+    .catch(() => undefined);
+  await writeChain;
   return next;
 }
 
@@ -80,19 +124,21 @@ export function hasLocalIdentity() {
 
 export async function ensureIdentity() {
   if (identityCache) return identityCache;
+  await loadDoorbell();
   const stored = readStore();
   if (stored.identity) {
     identityCache = await importIdentity(stored.identity);
     return identityCache;
   }
   const identity = await createIdentity();
-  writeStore({ identity: await exportIdentity(identity) });
+  await writeStore({ identity: await exportIdentity(identity) });
   identityCache = identity;
   return identity;
 }
 
 export async function ensureVapid() {
   if (vapidCache) return vapidCache;
+  await loadDoorbell();
   const stored = readStore();
   if (stored.vapid?.publicJwk && stored.vapid?.privateJwk) {
     const [publicKey, privateKey] = await Promise.all([
@@ -107,9 +153,22 @@ export async function ensureVapid() {
     crypto.subtle.exportKey('jwk', pair.publicKey),
     crypto.subtle.exportKey('jwk', pair.privateKey),
   ]);
-  writeStore({ vapid: { publicJwk, privateJwk } });
+  await writeStore({ vapid: { publicJwk, privateJwk } });
   vapidCache = pair;
   return pair;
+}
+
+/**
+ * Create the local identity and VAPID keys during onboarding. Push
+ * subscription setup (`enable`) is attempted by the caller when the browser
+ * exposes Notifications + Push.
+ */
+export async function initializeIdentity(name = 'Orbit user') {
+  await loadDoorbell();
+  const displayName = String(name || '').trim() || readStore().name || 'Orbit user';
+  await ensureIdentity();
+  await ensureVapid();
+  return writeStore({ name: displayName });
 }
 
 /* ------------------------------------------------------------- doorbell */
@@ -127,6 +186,7 @@ function sameKey(existing, raw) {
  * `name` is the display name contacts will see.
  */
 export async function enable(name = 'Orbit user') {
+  await loadDoorbell();
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) {
     throw new Error('This browser does not expose the Push API');
   }
@@ -157,7 +217,7 @@ export async function enable(name = 'Orbit user') {
   const push = { endpoint: subscription.endpoint, p256dh: json.keys.p256dh, auth: json.keys.auth };
   const identity = await ensureIdentity();
   const card = await createContactCard(identity, { name, subscription: push, vapid });
-  const stored = writeStore({ name, push, subscription: json, card });
+  const stored = await writeStore({ name, push, subscription: json, card });
 
   return {
     ...stored,
@@ -168,6 +228,7 @@ export async function enable(name = 'Orbit user') {
 
 /** Re-mint the card after a name change, keeping the same subscription. */
 export async function refreshCard(name) {
+  await loadDoorbell();
   const stored = readStore();
   if (!stored.push) throw new Error('Set up your Orbit card first');
   const identity = await ensureIdentity();
@@ -177,7 +238,7 @@ export async function refreshCard(name) {
     subscription: stored.push,
     vapid,
   });
-  writeStore({ name: name || stored.name, card });
+  await writeStore({ name: name || stored.name, card });
   return card;
 }
 
@@ -189,6 +250,7 @@ export function cardLink() {
 /* -------------------------------------------------------------- contacts */
 
 export async function addContact(input) {
+  await loadDoorbell();
   const raw = String(input || '').trim();
   if (!raw) throw new Error('Paste a contact card first');
   const card = raw.startsWith('orbit-card:') ? decodeContactLink(raw) : JSON.parse(raw);
@@ -198,7 +260,7 @@ export async function addContact(input) {
   const stored = readStore();
   const contacts = (stored.contacts || []).filter(item => item.id !== card.id);
   contacts.push(card);
-  writeStore({ contacts });
+  await writeStore({ contacts });
   return card;
 }
 
@@ -206,22 +268,10 @@ export function contacts() {
   return readStore().contacts || [];
 }
 
-export function removeContact(id) {
+export async function removeContact(id) {
+  await loadDoorbell();
   const stored = readStore();
-  writeStore({ contacts: (stored.contacts || []).filter(card => card.id !== id) });
-}
-
-/**
- * Older builds kept a second contact list in localStorage. The unified People
- * app migrates these cards into MongoDB entities and drains this list.
- */
-export function legacyContacts() {
-  return [...(readStore().contacts || [])];
-}
-
-export function removeLegacyContact(id) {
-  const stored = readStore();
-  writeStore({ contacts: (stored.contacts || []).filter(card => card.id !== id) });
+  await writeStore({ contacts: (stored.contacts || []).filter(card => card.id !== id) });
 }
 
 /* ------------------------------------------------------------ signal queue */
@@ -389,6 +439,7 @@ function description(pc) {
 
 /** Ring a contact with a real audio/video WebRTC call. Returns the callId and the push result. */
 export async function ring(card, handlers = {}, { callId = crypto.randomUUID() } = {}) {
+  await loadDoorbell();
   if (!card?.push) throw new Error('That contact has no doorbell');
   const identity = await ensureIdentity();
   const credentials = await ringCredentials(card);
@@ -468,6 +519,7 @@ export async function ring(card, handlers = {}, { callId = crypto.randomUUID() }
 
 /** Route a signal that arrived from the worker (or from the queue). */
 export async function handleSignal(signal, handlers = {}, options = {}) {
+  await loadDoorbell();
   const identity = await ensureIdentity();
   const opened = await openSignal(signal.from, signal);
   if (!opened.ok) {
@@ -614,14 +666,15 @@ export function activeSessions() {
   return [...sessions.values()];
 }
 
-/** Wipe the local identity, contacts and card (keeps the push subscription). */
-export function forgetIdentity() {
+/** Wipe the local identity, contacts and card from the browser database. */
+export async function forgetIdentity() {
   hangupAll();
   identityCache = null;
   vapidCache = null;
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // Nothing to clear.
-  }
+  storeCache = {};
+  writeChain = writeChain
+    .catch(() => undefined)
+    .then(() => dbDelete(STORES.kv, STORAGE_KEY))
+    .catch(() => undefined);
+  await writeChain;
 }

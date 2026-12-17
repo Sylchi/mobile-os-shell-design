@@ -15,6 +15,16 @@
  */
 import { displayTime, initials } from './format.js';
 import { openSignal } from './identity.js';
+import {
+  authStatus,
+  beginLogin,
+  beginRegistration,
+  finishLogin,
+  finishRegistration,
+  logout as localAuthLogout,
+  removeCredential,
+  setAuthPolicy,
+} from './local-auth.js';
 import { STORES, dbGet, dbPut, dbGetAll, mutate } from './browser-db.js';
 import { handleBrowserFs } from './browser-fs.js';
 import {
@@ -83,6 +93,19 @@ import {
 } from './browser-tests.js';
 import { ensureBuiltinLambdas } from './browser-lambdas.js';
 import { invokeHttpFunction } from './browser-functions.js';
+import {
+  bootstrapSiteSource,
+  deleteSiteDraft,
+  getSiteFile,
+  getSiteStatus,
+  listSiteFiles,
+  listSiteReleases,
+  releaseSite,
+  revertSiteDraft,
+  saveSiteConfig,
+  saveSiteDraft,
+  setSiteDraftsActive,
+} from './site-source.js';
 
 const MAX_TEXT = 2000;
 const STATUSES = new Set(['queued', 'sent', 'delivered', 'failed']);
@@ -1316,6 +1339,81 @@ async function handleFunctionCall(method, pathname, query, body) {
   return result.body;
 }
 
+/* -------------------------------------------------------------- site source */
+
+async function handleSiteRequest(verb, pathname, query, payload) {
+  if (pathname === '/api/site/status') {
+    if (verb !== 'GET') fail('Method not allowed', 405);
+    return await getSiteStatus();
+  }
+  if (pathname === '/api/site/source') {
+    if (verb !== 'GET') fail('Method not allowed', 405);
+    const [rows, status] = await Promise.all([
+      listSiteFiles({ includeContent: true }),
+      getSiteStatus(),
+    ]);
+    return {
+      version: 1,
+      generatedAt: status.config.lastBootstrap?.at ?? null,
+      source: 'indexeddb',
+      config: status.config,
+      files: rows
+        .filter(row => !row.deleted)
+        .map(row => ({
+          path: row.path,
+          repoPath: row.repoPath,
+          content: row.content,
+          hash: row.hash,
+          size: row.size,
+          contentType: row.contentType,
+        })),
+    };
+  }
+  if (pathname === '/api/site/files') {
+    if (verb !== 'GET') fail('Method not allowed', 405);
+    return { files: await listSiteFiles({ includeContent: false }) };
+  }
+  if (pathname === '/api/site/file') {
+    if (verb !== 'GET') fail('Method not allowed', 405);
+    const path = query.get('path') || '';
+    const file = await getSiteFile(path);
+    if (!file) fail(`No site source file at ${path}.`, 404, 'NOT_FOUND');
+    return { file };
+  }
+  if (pathname === '/api/site/config') {
+    if (verb !== 'PUT') fail('Method not allowed', 405);
+    return await saveSiteConfig(payload);
+  }
+  if (pathname === '/api/site/draft') {
+    if (verb === 'PUT') return await saveSiteDraft(payload.path, payload.content);
+    if (verb === 'DELETE') {
+      return await deleteSiteDraft(payload.path || query.get('path') || '');
+    }
+    fail('Method not allowed', 405);
+  }
+  if (pathname === '/api/site/revert') {
+    if (verb !== 'POST') fail('Method not allowed', 405);
+    return await revertSiteDraft(payload.path ?? null);
+  }
+  if (pathname === '/api/site/drafts/active') {
+    if (verb !== 'POST') fail('Method not allowed', 405);
+    return await setSiteDraftsActive(Boolean(payload.active));
+  }
+  if (pathname === '/api/site/bootstrap') {
+    if (verb !== 'POST') fail('Method not allowed', 405);
+    return await bootstrapSiteSource(payload);
+  }
+  if (pathname === '/api/site/releases') {
+    if (verb !== 'GET') fail('Method not allowed', 405);
+    return { releases: await listSiteReleases({ limit: Number(query.get('limit') || 20) }) };
+  }
+  if (pathname === '/api/site/release') {
+    if (verb !== 'POST') fail('Method not allowed', 405);
+    return await releaseSite(payload);
+  }
+  fail('Unknown site route', 404);
+}
+
 /* --------------------------------------------------------------- request router */
 
 const COLLECTION_ROUTES = {
@@ -1331,6 +1429,17 @@ const COLLECTION_ROUTES = {
   '/api/notifications': { collection: 'notifications', key: 'notifications' },
 };
 
+async function authEndpoint(work) {
+  try {
+    return await work();
+  } catch (error) {
+    if (error?.code || error?.status) {
+      fail(error.message || 'The passkey request failed.', Number(error.status) || 400, error.code);
+    }
+    throw error;
+  }
+}
+
 export async function handleStaticRequest(path, { method = 'GET', body = {} } = {}) {
   const url = new URL(path, 'http://orbit.local');
   const pathname = url.pathname;
@@ -1339,21 +1448,39 @@ export async function handleStaticRequest(path, { method = 'GET', body = {} } = 
   const payload = body && typeof body === 'object' ? body : {};
 
   if (pathname === '/api/auth/status') {
-      return {
-        configured: false,
-        requireUnlock: false,
-        unlocked: true,
-        sessionStartedAt: null,
-        credentials: [],
-        methods: { passkey: false },
-        rpId: null,
-        origin: null,
-      };
-    }
-    if (pathname === '/api/auth/logout') return { ok: true };
-    if (pathname.startsWith('/api/auth/')) {
-      fail('Passkeys need the Orbit Node backend and are unavailable on the static site.', 503, 'STATIC');
-    }
+    if (verb !== 'GET') fail('Method not allowed', 405);
+    return await authStatus();
+  }
+  if (pathname === '/api/auth/register/begin') {
+    if (verb !== 'POST') fail('Method not allowed', 405);
+    return await authEndpoint(() => beginRegistration(payload));
+  }
+  if (pathname === '/api/auth/register/finish') {
+    if (verb !== 'POST') fail('Method not allowed', 405);
+    return await authEndpoint(() => finishRegistration(payload));
+  }
+  if (pathname === '/api/auth/login/begin') {
+    if (verb !== 'POST') fail('Method not allowed', 405);
+    return await authEndpoint(() => beginLogin(payload));
+  }
+  if (pathname === '/api/auth/login/finish') {
+    if (verb !== 'POST') fail('Method not allowed', 405);
+    return await authEndpoint(() => finishLogin(payload));
+  }
+  if (pathname === '/api/auth/logout') {
+    if (verb !== 'POST') fail('Method not allowed', 405);
+    return await localAuthLogout();
+  }
+  if (pathname === '/api/auth/policy') {
+    if (verb !== 'POST') fail('Method not allowed', 405);
+    return await authEndpoint(() => setAuthPolicy(payload));
+  }
+  if (pathname.startsWith('/api/auth/credentials/')) {
+    if (verb !== 'DELETE') fail('Method not allowed', 405);
+    const id = decodeURIComponent(pathname.slice('/api/auth/credentials/'.length));
+    return await authEndpoint(() => removeCredential(id));
+  }
+  if (pathname.startsWith('/api/auth/')) fail('Unknown auth route', 404);
 
     if (pathname === '/api/state' && verb === 'GET') {
       return listState(String(query.get('prefix') || ''));
@@ -1496,6 +1623,9 @@ export async function handleStaticRequest(path, { method = 'GET', body = {} } = 
     }
     if (pathname === '/api/tests' || pathname.startsWith('/api/tests/')) {
       return await handleTestsRequest(verb, pathname, query);
+    }
+    if (pathname === '/api/site' || pathname.startsWith('/api/site/')) {
+      return await handleSiteRequest(verb, pathname, query, payload);
     }
     if (pathname.startsWith('/api/fn/')) {
       return await handleFunctionCall(verb, pathname, query, payload);
